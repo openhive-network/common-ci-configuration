@@ -16,6 +16,11 @@
 include:
   - local: templates/source_change_detection.gitlab-ci.yml
 
+variables:
+  # Runner pool default, as in base.gitlab-ci.yml, for projects that include
+  # this file without it (docs/runner-trust.md)
+  RUNNER_TRUST: "trusted"
+
 # =============================================================================
 # HIVED IMAGE LOOKUP TEMPLATE
 # =============================================================================
@@ -123,6 +128,7 @@ include:
     expire_in: 1 day
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # CONVENIENCE TEMPLATES FOR COMMON USE CASES

@@ -24,6 +24,11 @@
 #       VERIFY_REFS: "hive:hive/hive ts/npm-common-config:hive/common-ci-configuration"
 #
 
+variables:
+  # Runner pool default, as in base.gitlab-ci.yml, for projects that include
+  # this file without it (docs/runner-trust.md)
+  RUNNER_TRUST: "trusted"
+
 # -----------------------------------------------------------------------------
 # Single submodule verification template
 # -----------------------------------------------------------------------------
@@ -46,6 +51,7 @@
       /tmp/verify_submodule_ref.sh "${SUBMODULE_PATH}" "${GITLAB_CI_FILE}" "${PROJECT_PATTERN}"
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # -----------------------------------------------------------------------------
 # Multiple submodules verification template
@@ -77,3 +83,4 @@
       done
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
