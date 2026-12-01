@@ -180,6 +180,7 @@ include:
     expire_in: 1 day
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # FETCH STRATEGY SUPPORT
@@ -533,6 +534,7 @@ include:
       echo "VALIDATION PASSED"
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # DOCKER-IN-DOCKER TEST BASE TEMPLATE
@@ -668,6 +670,7 @@ include:
   tags:
     - data-cache-storage
     - fast
+    - $RUNNER_TRUST
 
 # =============================================================================
 # TAVERN TEST HELPERS
@@ -775,6 +778,7 @@ include:
   tags:
     - data-cache-storage
     - fast
+    - $RUNNER_TRUST
 
 # =============================================================================
 # QUICK TEST MODE HELPERS
@@ -1378,6 +1382,7 @@ include:
   allow_failure: true
   tags:
     - data-cache-storage
+    - $RUNNER_TRUST
 
 # =============================================================================
 # LINT TEMPLATES
@@ -1458,6 +1463,7 @@ include:
   allow_failure: true
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # SQL linting with sqlfluff
 # Supports PostgreSQL dialect, outputs YAML report
@@ -1505,6 +1511,7 @@ include:
   allow_failure: true
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # SERVICE CONTAINER TEMPLATES
@@ -2090,6 +2097,7 @@ include:
   tags:
     - data-cache-storage
     - fast
+    - $RUNNER_TRUST
 
 # =============================================================================
 # COMPLETE PREPARE_HAF_DATA TEMPLATE WITH STANDARD NEEDS
@@ -2115,6 +2123,7 @@ include:
 #       HAF_COMMIT: "${HAF_UPSTREAM_COMMIT}"
 #     tags:
 #       - data-cache-storage
+#       - $RUNNER_TRUST
 #
 .haf_app_prepare_data_with_find:
   extends: .prepare_haf_data_5m

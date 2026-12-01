@@ -19,6 +19,7 @@ Detailed documentation is available in `docs/`:
 - `haf-app-testing.md` - Templates for HAF-dependent application testing
 - `image-cache-lookup.md` - Scripts for finding pre-built images and avoiding rebuilds
 - `npmjs-staged-publishing.md` - Staged (2FA-approved) publishing of @hiveio packages to npmjs: token, variable, approval
+- `runner-trust.md` - Routing jobs to the trusted/untrusted runners by ref protection (`$RUNNER_TRUST`), and its checker
 
 ## Validation Commands
 
@@ -67,7 +68,7 @@ Templates are in `templates/` and are included by downstream projects:
 | `source_change_detection.gitlab-ci.yml` | Source change detection, skip rules, upstream image lookup |
 | `hived_image.gitlab-ci.yml` | Upstream hived image lookup (`.find_mainnet_hived_image_template`, `.find_testnet_hived_image_template`) |
 | `cache-manager.gitlab-ci.yml` | Cache-manager script setup |
-| `base.gitlab-ci.yml` | Common job defaults |
+| `base.gitlab-ci.yml` | Common job defaults, `RUNNER_TRUST` default and `.runner_trust_rules` |
 
 ## Pipeline Skip Variables
 
@@ -145,6 +146,14 @@ Jobs run on builders `hive-builder-5` through `hive-builder-11`. Key paths:
 - `/cache/` - Local SSD cache (tar files)
 - `/nfs/ci-cache/` - Shared NFS cache (hive-builder-10 is the NFS server)
 - `/blockchain/block_log_5m/` - Static 5M block test data (read-only, don't copy)
+
+## Runner Trust Routing
+
+Protected-ref jobs run only on the `trusted` runners, all others only on `untrusted` ones, selected by the `$RUNNER_TRUST` tag (`docs/runner-trust.md`):
+- Every `tags:` list in `templates/` and `.gitlab-ci.yml` includes `$RUNNER_TRUST`, except the `hs-denser` deployment jobs (not a hive-builder runner). `tags:` replaces rather than merges, so a job setting its own `tags:` lists it again; `tests/test_runner_trust.py` checks the templates and this project's config.
+- A project's own `workflow:` replaces an included one, so it ends its `workflow:rules` with `!reference [.runner_trust_rules, rules]`, after its `when: never` exclusions (first match wins). Child and `trigger:` pipelines need the block in their own workflow.
+- `RUNNER_TRUST` defaults to `trusted`: a pipeline without the block runs protected jobs on trusted runners and leaves unprotected ones pending. Never define it empty: GitLab drops an empty tag, which would let a protected job reach any runner.
+- `scripts/python/check-runner-trust.py <project> <ref>` (GITLAB_TOKEN) checks a project's merged config through ci/lint.
 
 ## NFS Locking Requirement
 

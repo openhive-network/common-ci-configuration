@@ -20,6 +20,11 @@ variables:
   # Not named NODE_VERSION: bake reads CI variables, so that name would override
   # docker-bake.hcl's own (v-prefixed) NODE_VERSION in this project's image builds.
   NODE_IMAGE_VERSION: "24.22.1"
+  # Runner pool of every job: `trusted` (protected refs) or `untrusted`. Set by
+  # .runner_trust_rules in the project's workflow:rules; this default keeps a
+  # project without them off the untrusted runners: its protected-ref jobs run
+  # on trusted ones and its other jobs stay pending. See docs/runner-trust.md.
+  RUNNER_TRUST: "trusted"
 
 default:
   interruptible: true
@@ -28,6 +33,30 @@ default:
     when: always
     expire_in: 24 hours
 
+# =============================================================================
+# Runner trust routing (docs/runner-trust.md)
+# =============================================================================
+# Sets RUNNER_TRUST from the protection of the pipeline's ref. GitLab takes the
+# first matching workflow rule, so this block ends the project's workflow:rules,
+# after its `when: never` exclusions, and matches every pipeline they let through:
+#
+#   workflow:
+#     rules:
+#       - if: $CI_COMMIT_BRANCH =~ /^tmp\//
+#         when: never
+#       - !reference [.runner_trust_rules, rules]
+#
+# A pipeline started by any other rule keeps the `trusted` default. Every job
+# that sets its own tags: lists $RUNNER_TRUST (tags: replaces, it does not merge).
+.runner_trust_rules:
+  rules:
+    - if: $CI_COMMIT_REF_PROTECTED == "true"
+      variables:
+        RUNNER_TRUST: "trusted"
+    - if: $CI_COMMIT_REF_PROTECTED != "true"
+      variables:
+        RUNNER_TRUST: "untrusted"
+
 # Necessary due to a bug.
 # See https://gitlab.com/gitlab-org/gitlab/-/issues/418003 for details.
 .job-defaults:
@@ -35,6 +64,7 @@ default:
   interruptible: true
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # python-test-tools versions for jobs that cannot run in python-test-tools
