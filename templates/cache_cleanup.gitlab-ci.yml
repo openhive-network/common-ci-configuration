@@ -21,6 +21,7 @@ include:
   tags:
     - public-runner-docker
     - data-cache-storage
+    - $RUNNER_TRUST
 
 .cleanup_old_cache_template:
   extends: .job-defaults
@@ -37,6 +38,7 @@ include:
   tags:
     - public-runner-docker
     - data-cache-storage
+    - $RUNNER_TRUST
 
 # =============================================================================
 # Stale Cache Cleanup Template

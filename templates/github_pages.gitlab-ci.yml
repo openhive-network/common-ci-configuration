@@ -36,6 +36,9 @@ variables:
   GITHUB_PAGES_REPO: "openhive-network/hive-doc"
   # Directory where GitHub Pages scripts are stored
   GITHUB_PAGES_SCRIPTS_DIR: "${CI_PROJECT_DIR}/.github-pages-scripts"
+  # Runner pool default, as in base.gitlab-ci.yml, for projects that include
+  # this file without it (docs/runner-trust.md)
+  RUNNER_TRUST: "trusted"
 
 # =============================================================================
 # Fetch GitHub Pages Scripts
@@ -133,6 +136,7 @@ variables:
     - if: '$CI_COMMIT_REF_PROTECTED == "true"'
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # =============================================================================
 # Deploy GitHub Pages Templates
@@ -152,6 +156,7 @@ variables:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $GITHUB_PAGES_TOKEN'
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # -----------------------------------------------------------------------------
 # Simple mode: Single docs directory (for retype/manual docs)

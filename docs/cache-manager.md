@@ -334,6 +334,7 @@ Jobs using the cache-manager should use:
 tags:
   - data-cache-storage  # Has /nfs/ci-cache mounted
   - fast                # AMD 5950 builders (faster replays)
+  - $RUNNER_TRUST       # trusted/untrusted pool (docs/runner-trust.md)
 ```
 
 ### Example Usage

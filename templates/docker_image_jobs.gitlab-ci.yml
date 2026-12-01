@@ -173,6 +173,7 @@ include:
       allow_failure: true
   tags:
     - public-runner-docker
+    - $RUNNER_TRUST
 
 # Template for publishing Docker images to Docker Hub (PUBLIC production registry).
 #
