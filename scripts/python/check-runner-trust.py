@@ -2,18 +2,22 @@
 """Check that a project's CI config routes every job by runner trust.
 
 Jobs of protected refs may run only on the `trusted` runners, all others only on
-`untrusted` ones (docs/runner-trust.md). That holds when the project's
-workflow:rules set RUNNER_TRUST from the ref's protection and every job's tags
-include $RUNNER_TRUST. This script asks GitLab's ci/lint API for the project's
-merged config at a ref (includes, extends and !reference resolved) and reports:
+`untrusted` ones (docs/runner-trust.md). That holds when every job's tags include
+$RUNNER_TRUST, the global default is `untrusted` and nothing in the CI files sets
+the variable where it should not: on protected refs the protected instance-level
+CI variable RUNNER_TRUST=trusted supplies `trusted`. This script asks GitLab's
+ci/lint API for the project's merged config at a ref (includes, extends and
+!reference resolved) and reports:
 
   - every job whose effective tags lack $RUNNER_TRUST (trigger jobs, which run on
     no runner, and hs-denser deployment jobs are exempt);
   - every job that sets RUNNER_TRUST itself (job variables override the workflow's);
-  - a global RUNNER_TRUST other than "trusted";
-  - workflow:rules that never set RUNNER_TRUST, a rule that starts a pipeline
-    without setting it, and a rule setting it to anything but "trusted" whose
-    condition does not require an unprotected ref.
+  - a global RUNNER_TRUST other than "untrusted";
+  - a workflow rule setting it to anything but "trusted" whose condition does
+    not require an unprotected ref.
+
+Workflow rules need not set RUNNER_TRUST: a pipeline no rule sets it for keeps
+the global default.
 
   check-runner-trust.py <project path> <ref>
   check-runner-trust.py --merged-yaml FILE
@@ -138,22 +142,17 @@ def workflow_findings(config: Dict[str, Any]) -> List[str]:
     """Findings about the global RUNNER_TRUST and the workflow:rules of a merged config."""
     findings = []
     global_value = _variable_value(config.get("variables"))
-    if global_value not in (None, "trusted"):
-        findings.append(f'variables: global {TRUST_VARIABLE} is "{global_value}", not "trusted"')
+    if global_value not in (None, "untrusted"):
+        findings.append(f'variables: global {TRUST_VARIABLE} is "{global_value}", not "untrusted"')
     workflow = config.get("workflow")
     rules = [rule for rule in _flatten(workflow.get("rules", []) if isinstance(workflow, dict) else []) if isinstance(rule, dict)]
-    if not any(_variable_value(rule.get("variables")) is not None for rule in rules):
-        findings.append(f"workflow: no rule sets {TRUST_VARIABLE} (add .runner_trust_rules last in workflow:rules)")
-        return findings
     for number, rule in enumerate(rules, start=1):
         if rule.get("when") == "never":
             continue
         condition = str(rule.get("if", ""))
         value = _variable_value(rule.get("variables"))
         label = f"workflow rule {number} (if: {condition or '<always>'})"
-        if value is None:
-            findings.append(f"{label}: starts a pipeline without setting {TRUST_VARIABLE}")
-        elif value != "trusted" and ("||" in condition or not _UNPROTECTED_CONDITION.search(condition)):
+        if value not in (None, "trusted") and ("||" in condition or not _UNPROTECTED_CONDITION.search(condition)):
             findings.append(f'{label}: sets {TRUST_VARIABLE}="{value}" without requiring $CI_COMMIT_REF_PROTECTED != "true"')
     return findings
 
