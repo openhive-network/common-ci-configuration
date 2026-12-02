@@ -38,7 +38,7 @@ variables:
   GITHUB_PAGES_SCRIPTS_DIR: "${CI_PROJECT_DIR}/.github-pages-scripts"
   # Runner pool default, as in base.gitlab-ci.yml, for projects that include
   # this file without it (docs/runner-trust.md)
-  RUNNER_TRUST: "trusted"
+  RUNNER_TRUST: "untrusted"
 
 # =============================================================================
 # Fetch GitHub Pages Scripts

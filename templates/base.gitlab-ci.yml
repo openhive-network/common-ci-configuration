@@ -20,11 +20,11 @@ variables:
   # Not named NODE_VERSION: bake reads CI variables, so that name would override
   # docker-bake.hcl's own (v-prefixed) NODE_VERSION in this project's image builds.
   NODE_IMAGE_VERSION: "24.22.1"
-  # Runner pool of every job: `trusted` (protected refs) or `untrusted`. Set by
-  # .runner_trust_rules in the project's workflow:rules; this default keeps a
-  # project without them off the untrusted runners: its protected-ref jobs run
-  # on trusted ones and its other jobs stay pending. See docs/runner-trust.md.
-  RUNNER_TRUST: "trusted"
+  # Runner pool of every job: `trusted` (protected refs) or `untrusted`. On
+  # protected refs the protected instance-level CI variable RUNNER_TRUST=trusted
+  # overrides this default, so it applies to unprotected refs only, also in
+  # projects whose workflow:rules lack .runner_trust_rules. See docs/runner-trust.md.
+  RUNNER_TRUST: "untrusted"
 
 default:
   interruptible: true
@@ -46,7 +46,8 @@ default:
 #         when: never
 #       - !reference [.runner_trust_rules, rules]
 #
-# A pipeline started by any other rule keeps the `trusted` default. Every job
+# A pipeline started by any other rule keeps the global default (`untrusted`,
+# or `trusted` from the instance variable on a protected ref). Every job
 # that sets its own tags: lists $RUNNER_TRUST (tags: replaces, it does not merge).
 .runner_trust_rules:
   rules:
