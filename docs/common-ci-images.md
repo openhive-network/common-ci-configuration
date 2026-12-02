@@ -167,7 +167,9 @@ WebAssembly build environment with Emscripten toolchain and pre-compiled depende
 - Pre-compiled WASM libraries: Boost, OpenSSL, secp256k1
 - Build tools: ninja, autoconf, libtool, protobuf, sccache (`SCCACHE_VERSION`)
 
-**Current version:** `5.0.2-18` (preloads hb-auth
+**Current version:** `5.0.2-19` (`npm_set_doc_url.sh` writes the GitLab Pages
+URL of the release docs into READMEs instead of a wiki URL, and
+`npm_push_doc.sh` is gone, see `docs/npm-release-docs.md`; `5.0.2-18` preloads hb-auth
 1.28.4-rc0-stable.261123185133, whose `Client` has `checkCredential`,
 `signWithCheck` and `getRequireActiveCheck`/`setRequireActiveCheck`;
 `5.0.2-17` preloads healthchecker-component
