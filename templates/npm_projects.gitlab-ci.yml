@@ -186,6 +186,8 @@ variables:
     PROJECT_URL: "${CI_PROJECT_URL}"
     REPLACE_DOC_URL_ENV: ""
     REPLACE_FILE_PATH: "${SOURCE_DIR}/README.md"
+    # Site of .npm_release_docs_pages_template: README links name <url>/<tag>/ in tag pipelines, else <url>/
+    DOC_PAGES_URL: "${CI_PAGES_URL}"
 
     # Target package scope - it should be overrided by derived job
     NPM_PACKAGE_SCOPE: ""
@@ -194,7 +196,7 @@ variables:
     NPM_REGISTRY_URL: "gitlab.syncad.com/api/v4/projects/${CI_PROJECT_ID}/packages/npm/"
 
   script:
-    - if [ -n $REPLACE_DOC_URL_ENV ]; then /home/emscripten/scripts/npm_set_doc_url.sh "${SOURCE_DIR}" "${PROJECT_URL}" "${CI_COMMIT_REF_NAME}" "${CI_COMMIT_REF_PROTECTED}" "${REPLACE_DOC_URL_ENV}" "${REPLACE_FILE_PATH}"; fi
+    - if [ -n $REPLACE_DOC_URL_ENV ]; then /home/emscripten/scripts/npm_set_doc_url.sh "${SOURCE_DIR}" "${PROJECT_URL}" "${CI_COMMIT_REF_NAME}" "${CI_COMMIT_REF_PROTECTED}" "${REPLACE_DOC_URL_ENV}" "${REPLACE_FILE_PATH}" "${DOC_PAGES_URL}" "${CI_COMMIT_TAG}"; fi
     - /home/emscripten/scripts/npm_build_package.sh "${SOURCE_DIR}" "${NPM_REGISTRY_URL}" "${NPM_PACKAGE_SCOPE}" "${NPM_PACKAGE_NAME}" "${DIST_DIR}" "${CI_COMMIT_REF_PROTECTED}" "${CI_COMMIT_TAG}"
 
   artifacts:
@@ -430,25 +432,121 @@ variables:
       when: manual
       allow_failure: true
 
-# Allows to store generated documentation files inside a wiki repo specific to given project. Wiki repo must be explicitly created before using this job.
-# Documentation files coming to protected branches are committed into root directory in the wiki repo. All other changes are pushed into non-stable/<branch-name> subdirectory what allows to render them by wiki.
+# Deprecated alias, kept only while hive/wax, hive/beekeeper, hive/workerbee and
+# hive/hb-auth still extend it as `push_to_wiki` and list that job in needs:. It
+# writes no wiki and needs no token: it only keeps the docs the project generated
+# into ${DIST_DIR}/docs as this job's artifact. Use .npm_release_docs_pages_template
+# instead (docs/npm-release-docs.md); this alias goes away once those four
+# projects have migrated.
 .npm_push_doc_template:
-  extends: .npm_based_job_base
+  extends: .node_based_job_base
   variables:
-    # Must be overrided by derived job
-    WIKI_PUSH_TOKEN: ""
-    DOC_URL: "${GEN_DOC_URL}"
-
-    # The directory containing sources to be built - it can be overrided by derived job
     SOURCE_DIR: "${CI_PROJECT_DIR}"
-    PROJECT_URL: "${CI_PROJECT_URL}"
-    SOURCE_PROJECT_URL: "${CI_PROJECT_URL}"
-    # Output directory where should be stored `docs' subdirectory containing generated documentation files
+    # Directory whose `docs` subdirectory holds the generated documentation
     DIST_DIR: "$CI_PROJECT_DIR/dist"
 
   script:
-    - cd "${CI_PROJECT_DIR}"
-    - /home/emscripten/scripts/npm_push_doc.sh "${SOURCE_DIR}" "${PROJECT_URL}" "${WIKI_PUSH_TOKEN}" "${DIST_DIR}" "${CI_COMMIT_REF_NAME}" "${CI_COMMIT_REF_PROTECTED}" "${DOC_URL}" "${SOURCE_PROJECT_URL}"
+    - test -d "${DIST_DIR}/docs" || { echo "No generated documentation in ${DIST_DIR}/docs" >&2; exit 1; }
+    - echo "Documentation kept as the ${DIST_DIR}/docs artifact; nothing is written to the wiki (.npm_push_doc_template is deprecated, see .npm_release_docs_pages_template)"
+
+  artifacts:
+    paths:
+      - "${DIST_DIR}/docs"
+    expire_in: 1 week
+
+# Publishes a release's generated HTML documentation (TypeDoc, e.g. the output of
+# .generate_html_docs_template) on the project's GitLab Pages site at
+# ${CI_PAGES_URL}/<tag>/, in tag pipelines only. Deploys with the job's own
+# identity: no stored token.
+# gitlab.syncad.com is Community Edition, which has no Pages parallel deployments
+# (pages.path_prefix), so a deployment replaces the whole site. To keep earlier
+# releases the job starts from the site the previous release published: the
+# `public` artifact of this job in the most recently created earlier tag that has
+# one (CI_JOB_TOKEN; tags that never ran this job answer 404 and are skipped). Any
+# other answer fails the job rather than publish a site without earlier releases.
+# The job therefore needs the same name in every release, and its artifact never
+# expires. public/index.html lists the releases (public/versions.txt, newest first).
+# The Pages site belongs to the whole project: a project already publishing other
+# content on Pages must not also extend this template.
+.npm_release_docs_pages_template:
+  extends: .job-defaults
+  image: ${EMSCRIPTEN_IMAGE}
+  interruptible: false
+  pages: true
+  # one site update at a time: each starts from the previous release's site
+  resource_group: release-docs-pages
+  variables:
+    # Directory with the generated HTML documentation (index.html at its top) - it can be overrided by derived job
+    RELEASE_DOCS_DIR: "${CI_PROJECT_DIR}/docs-output/ts"
+    GIT_SUBMODULE_STRATEGY: none
+    GIT_DEPTH: 1
+    # every tag, to find the previous release
+    GIT_FETCH_EXTRA_FLAGS: "--prune --quiet --tags --force"
+
+  script:
+    - test -f "${RELEASE_DOCS_DIR}/index.html" || { echo "No generated HTML documentation (index.html) in ${RELEASE_DOCS_DIR}" >&2; exit 1; }
+    - rm -rf public previous-pages previous-pages.zip
+    - mkdir -p public
+    - |
+      for previous_tag in $(git tag --sort=-creatordate); do
+        [ "${previous_tag}" != "${CI_COMMIT_TAG}" ] || continue
+        encoded_ref="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${previous_tag}")"
+        encoded_job="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${CI_JOB_NAME}")"
+        http_status="$(curl --silent --show-error --location --output previous-pages.zip --write-out '%{http_code}' \
+          --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/artifacts/${encoded_ref}/download?job=${encoded_job}")"
+        case "${http_status}" in
+          200)
+            python3 -m zipfile -e previous-pages.zip previous-pages
+            cp -a previous-pages/public/. public/
+            echo "Restored the releases published up to ${previous_tag}"
+            break
+            ;;
+          404)
+            echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag}"
+            ;;
+          *)
+            echo "Cannot fetch the ${CI_JOB_NAME} artifact of tag ${previous_tag} (HTTP ${http_status}): not publishing a site without the earlier releases" >&2
+            exit 1
+            ;;
+        esac
+      done
+    - rm -rf "public/${CI_COMMIT_TAG}"
+    - mkdir -p "public/${CI_COMMIT_TAG}"
+    - cp -a "${RELEASE_DOCS_DIR}/." "public/${CI_COMMIT_TAG}/"
+    - |
+      { echo "${CI_COMMIT_TAG}"; grep -vxF -e "${CI_COMMIT_TAG}" public/versions.txt 2>/dev/null || true; } > versions.txt
+      mv versions.txt public/versions.txt
+    - |
+      python3 - public/versions.txt public/index.html "${CI_PROJECT_TITLE}" <<'PYTHON'
+      import html, sys, urllib.parse
+      versions_path, index_path, title = sys.argv[1:4]
+      with open(versions_path, encoding="utf-8") as versions:
+          tags = [line.strip() for line in versions if line.strip()]
+      items = "\n".join(
+          f'<li><a href="{html.escape(urllib.parse.quote(tag))}/">{html.escape(tag)}</a></li>' for tag in tags
+      )
+      with open(index_path, "w", encoding="utf-8") as index:
+          index.write(
+              f"<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{html.escape(title)} documentation</title></head>\n"
+              f"<body><h1>{html.escape(title)} documentation</h1>\n<ul>\n{items}\n</ul></body></html>\n"
+          )
+      PYTHON
+    - echo "GEN_DOC_URL=${CI_PAGES_URL}/${CI_COMMIT_TAG}/" > gen_doc.env
+    - echo "Documentation of ${CI_COMMIT_TAG} published at ${CI_PAGES_URL}/${CI_COMMIT_TAG}/"
+
+  artifacts:
+    paths:
+      - public
+    reports:
+      dotenv:
+        - gen_doc.env  # GEN_DOC_URL: this release's documentation URL
+    when: on_success
+    # each release's site restores its predecessors from this artifact
+    expire_in: never
+
+  rules:
+    - if: $CI_COMMIT_TAG
 
 .webapp_deploy_template:
   extends: .job-defaults

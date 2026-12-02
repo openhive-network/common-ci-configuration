@@ -1,25 +1,22 @@
 #!/bin/bash
 set -e
 
+# Arguments #2-#4 are no longer used; the template still passes them so that its
+# call also suits the script of the emsdk image tag it pins.
 PROJECT_DIR="${1:?Missing arg #1 specifying a project source directory}"
-PROJECT_URL="${2:?Missing arg #2 pointing project url. It is provided by CI_PROJECT_URL variable}"
-FEATURE_BRANCH_NAME="${3:?Missing arg #3 pointing a branch name}"
-FINAL_MERGE="${4:?Missing arg #4 pointing the final merge flag value}"
 REPLACE_ENV_NAME="${5:-GEN_DOC_URL}"
 REPLACE_FILE_PATH="${6:-${PROJECT_DIR}/README.md}"
+PAGES_URL="${7:?Missing arg #7 pointing the GitLab Pages URL of the project. It is provided by CI_PAGES_URL variable}"
+COMMIT_TAG="${8:-}"
 
 pushd "${PROJECT_DIR}"
 
-if [ "${FINAL_MERGE}" = "true" ]; then
-  FINAL_MERGE=1
+# A release's documentation is published at <pages-url>/<tag>/ (.npm_release_docs_pages_template);
+# other builds point at the site's list of releases
+if [ -n "${COMMIT_TAG}" ]; then
+  DOC_URL="${PAGES_URL%/}/${COMMIT_TAG}/"
 else
-  FINAL_MERGE=0
-fi
-
-if [ ${FINAL_MERGE} -eq 1 ]; then
-  DOC_URL="${PROJECT_URL}/-/wikis/home"
-else
-  DOC_URL="${PROJECT_URL}/-/wikis/non-stable/${FEATURE_BRANCH_NAME}/home"
+  DOC_URL="${PAGES_URL%/}/"
 fi
 
 echo "Documentation url: ${DOC_URL}"
