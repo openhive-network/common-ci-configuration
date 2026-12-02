@@ -19,7 +19,7 @@ include:
 variables:
   # Runner pool default, as in base.gitlab-ci.yml, for projects that include
   # this file without it (docs/runner-trust.md)
-  RUNNER_TRUST: "trusted"
+  RUNNER_TRUST: "untrusted"
 
 # =============================================================================
 # HIVED IMAGE LOOKUP TEMPLATE
