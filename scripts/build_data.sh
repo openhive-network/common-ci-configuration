@@ -22,6 +22,7 @@
 #   HAF_CI_MODE                     Set to 1 for HAF CI mode
 #   COMMON_CI_CONFIG_REF            Git ref for fetching scripts (default: develop)
 #   MAX_LOCK_WAIT                   Max seconds to wait for lock (default: 3600)
+#   LOCK_WAIT_INTERVAL              Seconds between lock checks (default: 60)
 
 set -xeuo pipefail
 
@@ -63,6 +64,7 @@ print_help () {
     echo "  HAF_CI_MODE                   Set to 1 to enable HAF CI mode"
     echo "  COMMON_CI_CONFIG_REF          Git ref for common-ci-configuration (default: develop)"
     echo "  MAX_LOCK_WAIT                 Max seconds to wait for lock file (default: 3600)"
+    echo "  LOCK_WAIT_INTERVAL            Seconds between lock file checks (default: 60)"
     echo
 }
 
@@ -157,9 +159,15 @@ fi
 
 # Wait for any other replay to finish (with timeout and stale detection)
 MAX_WAIT_SECONDS=${MAX_LOCK_WAIT:-3600}  # Default 60 minutes
-WAIT_INTERVAL=60
+WAIT_INTERVAL=${LOCK_WAIT_INTERVAL:-60}
 WAITED=0
 LOCK_FILE="$DATA_CACHE/replay_running"
+JOB_ID="${CI_JOB_ID:-$$}"
+# replay_running is created only while holding this guard, so a check of the lock and the
+# claim (or a stale removal and the claim) cannot interleave with another job's claim.
+# It lives beside DATA_CACHE so it never enters cache tars, and is never removed: a removed
+# and recreated flock file would let two jobs hold "the" guard at once.
+CLAIM_GUARD="${DATA_CACHE%/}.replay_claim"
 
 # cache-manager get holds an exclusive lock on DATA_CACHE.lock while it extracts into
 # DATA_CACHE; the tree (and any replay_running in it) is that job's, not a stale replay's
@@ -172,49 +180,100 @@ fi
 # Register interest in this cache directory
 # This prevents other jobs from cleaning it up while we're waiting or using it
 mkdir -p "$DATA_CACHE/consumers"
-touch "$DATA_CACHE/consumers/${CI_JOB_ID:-$$}"
+touch "$DATA_CACHE/consumers/${JOB_ID}"
 
-while [[ -f "$LOCK_FILE" ]]; do
-  # Check for stale lock (older than 1 hour - matches MAX_LOCK_WAIT default)
-  # Reduced from 2 hours to prevent long waits when lock is orphaned
-  LOCK_AGE=$(($(date +%s) - $(stat -c %Y "$LOCK_FILE" 2>/dev/null || echo 0)))
-  if [[ $LOCK_AGE -gt 3600 ]]; then
-    echo "WARNING: Stale lock file detected (age: ${LOCK_AGE}s > 3600s). Removing and proceeding..."
+# Prints "<inode> <owner>" of the lock, or nothing when there is none
+lock_identity() {
+  local inode owner
+  inode=$(stat -c %i "$LOCK_FILE" 2>/dev/null) || return 0
+  owner=$(cat "$LOCK_FILE" 2>/dev/null) || return 0
+  echo "$inode $owner"
+}
+
+# Creates the lock holding our job id, exclusively (O_EXCL). When $1 is set, first removes
+# the lock if it is still the one with that identity.
+# Returns 0 when claimed, 1 when another job holds the lock, 2 when the guard is unusable.
+claim_lock() {
+  local expected_identity="${1:-}"
+  (
+    flock -x 9 || exit 2
+    if [[ -n "$expected_identity" ]] && [[ "$(lock_identity)" == "$expected_identity" ]]; then
+      rm -f "$LOCK_FILE"
+    fi
+    set -o noclobber
+    # The owner id lets the CI after_script release only a lock this job took
+    { echo "$JOB_ID" > "$LOCK_FILE"; } 2>/dev/null || exit 1
+  ) 9>>"$CLAIM_GUARD" || return $?
+}
+
+release_own_lock() {
+  if [[ "$(cat "$LOCK_FILE" 2>/dev/null)" == "$JOB_ID" ]]; then
     rm -f "$LOCK_FILE"
-    break
+  fi
+}
+
+WAITED_ON=""
+while true; do
+  CURRENT=$(lock_identity)
+  if [[ -z "$CURRENT" ]]; then
+    TAKEOVER=""
+  else
+    if [[ "$CURRENT" != "$WAITED_ON" ]]; then
+      WAITED_ON="$CURRENT"
+      WAITED=0
+    fi
+    # Check for stale lock (older than 1 hour - matches MAX_LOCK_WAIT default)
+    LOCK_AGE=$(($(date +%s) - $(stat -c %Y "$LOCK_FILE" 2>/dev/null || date +%s)))
+    if [[ $LOCK_AGE -gt 3600 ]]; then
+      echo "WARNING: Stale lock file detected (age: ${LOCK_AGE}s > 3600s, owner ${CURRENT#* }). Taking it over..."
+      TAKEOVER="$CURRENT"
+    elif [[ $WAITED -ge $MAX_WAIT_SECONDS ]]; then
+      echo "ERROR: Timeout waiting for lock file after ${WAITED}s. Lock file age: ${LOCK_AGE}s"
+      echo "Taking over potentially stale lock of ${CURRENT#* }..."
+      TAKEOVER="$CURRENT"
+    else
+      echo "Another replay is running in $DATA_CACHE. Waiting... (waited ${WAITED}s, lock age ${LOCK_AGE}s, max wait ${MAX_WAIT_SECONDS}s)"
+      sleep "$WAIT_INTERVAL"
+      WAITED=$((WAITED + WAIT_INTERVAL))
+      continue
+    fi
   fi
 
-  echo "Another replay is running in $DATA_CACHE. Waiting... (waited ${WAITED}s, lock age ${LOCK_AGE}s, max wait ${MAX_WAIT_SECONDS}s)"
-  sleep "$WAIT_INTERVAL"
-  WAITED=$((WAITED + WAIT_INTERVAL))
-
-  if [[ $WAITED -ge $MAX_WAIT_SECONDS ]]; then
-    echo "ERROR: Timeout waiting for lock file after ${WAITED}s. Lock file age: ${LOCK_AGE}s"
-    echo "Removing potentially stale lock and proceeding..."
-    rm -f "$LOCK_FILE"
-    break
+  claim_status=0
+  claim_lock "$TAKEOVER" || claim_status=$?
+  if [[ $claim_status -ne 0 ]]; then
+    if [[ $claim_status -ne 1 ]]; then
+      echo "ERROR: Cannot take the replay claim guard $CLAIM_GUARD; not replaying into $DATA_CACHE"
+      exit 1
+    fi
+    echo "Another job claimed $LOCK_FILE first ($(cat "$LOCK_FILE" 2>/dev/null || true)); waiting for it"
+    continue
   fi
-done
 
-# Check if previous replay is valid
-if [[ -f "$DATA_CACHE/datadir/status" ]]; then
+  # Another job's replay may have completed between the wait and the claim
+  if [[ -f "$DATA_CACHE/datadir/status" ]]; then
     echo "Previous replay exit code"
     status=$(cat "$DATA_CACHE/datadir/status")
     echo "$status"
     if [ "$status" -eq 0 ]; then
         echo "Previous replay datadir is valid, exiting"
+        release_own_lock
         # Touch our marker to show we're actively using the data
-        touch "$DATA_CACHE/consumers/${CI_JOB_ID:-$$}"
+        touch "$DATA_CACHE/consumers/${JOB_ID}"
         exit 0
     fi
-fi
-
-# The owner id lets the CI after_script release only a lock this job took
-echo "${CI_JOB_ID:-$$}" > "$LOCK_FILE"
+  fi
+  break
+done
 
 echo "Didn't find valid previous replay, performing fresh replay"
 ls "$DATA_CACHE" -lath 2>/dev/null || true
 ls "$DATA_CACHE/datadir" -lath 2>/dev/null || true
+
+if [[ "$(cat "$LOCK_FILE" 2>/dev/null)" != "$JOB_ID" ]]; then
+  echo "ERROR: $LOCK_FILE was taken over by $(cat "$LOCK_FILE" 2>/dev/null || echo nobody); not removing its datadir"
+  exit 1
+fi
 
 # Use rm without sudo - sudo fails on NFS due to root_squash
 rm "$DATA_CACHE/datadir" -rf || sudo rm "$DATA_CACHE/datadir" -rf || true
