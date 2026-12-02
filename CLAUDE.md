@@ -18,6 +18,7 @@ Detailed documentation is available in `docs/`:
 - `common-ci-images.md` - Docker images, their purposes, and Python versions
 - `haf-app-testing.md` - Templates for HAF-dependent application testing
 - `image-cache-lookup.md` - Scripts for finding pre-built images and avoiding rebuilds
+- `npm-release-docs.md` - Release-only TypeDoc docs on GitLab Pages (`.npm_release_docs_pages_template`), the deprecated `.npm_push_doc_template` alias, and migrating off the wiki push
 - `npmjs-staged-publishing.md` - Staged (2FA-approved) publishing of @hiveio packages to npmjs: token, variable, approval
 - `runner-trust.md` - Routing jobs to the trusted/untrusted runners by ref protection (`$RUNNER_TRUST`), and its checker
 
@@ -61,7 +62,7 @@ Templates are in `templates/` and are included by downstream projects:
 | Template | Purpose |
 |----------|---------|
 | `docker_image_jobs.gitlab-ci.yml` | Docker image building/cleanup |
-| `npm_projects.gitlab-ci.yml` | npm/pnpm package builds |
+| `npm_projects.gitlab-ci.yml` | npm/pnpm package builds; `.npm_release_docs_pages_template` publishes release docs to GitLab Pages (tag pipelines only; `.npm_push_doc_template` is a deprecated artifact-only alias, `docs/npm-release-docs.md`) |
 | `test_jobs.gitlab-ci.yml` | pytest, jmeter test runners |
 | `python_projects.gitlab-ci.yml` | Python linting/testing |
 | `haf_app_testing.gitlab-ci.yml` | HAF app change detection, DinD testing, Tavern |
@@ -89,6 +90,7 @@ Located in `scripts/bash/npm-helpers/`:
 - `npm_build_package.sh` - Build and package monorepos
 - `npm_publish.sh` - Publish to npm registries
 - `npm_pack_package.sh` - Create package tarballs
+- `npm_set_doc_url.sh` - Replace the README docs placeholder with the GitLab Pages URL of the release docs
 
 ## Image Cache Lookup Scripts
 
