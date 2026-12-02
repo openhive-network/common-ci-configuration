@@ -153,8 +153,7 @@ Jobs run on builders `hive-builder-5` through `hive-builder-11`. Key paths:
 
 Protected-ref jobs run only on the `trusted` runners, all others only on `untrusted` ones, selected by the `$RUNNER_TRUST` tag (`docs/runner-trust.md`):
 - Every `tags:` list in `templates/` and `.gitlab-ci.yml` includes `$RUNNER_TRUST`, except the `hs-denser` deployment jobs (not a hive-builder runner). `tags:` replaces rather than merges, so a job setting its own `tags:` lists it again; `tests/test_runner_trust.py` checks the templates and this project's config.
-- A project's own `workflow:` replaces an included one, so it ends its `workflow:rules` with `!reference [.runner_trust_rules, rules]`, after its `when: never` exclusions (first match wins). Child and `trigger:` pipelines need the block in their own workflow.
-- `RUNNER_TRUST` defaults to `trusted`: a pipeline without the block runs protected jobs on trusted runners and leaves unprotected ones pending. Never define it empty: GitLab drops an empty tag, which would let a protected job reach any runner.
+- `RUNNER_TRUST` defaults to `untrusted` in the templates; on protected refs the protected instance-level CI variable `RUNNER_TRUST=trusted` (admin-managed, outside this repo) overrides it. So a project routes correctly with or without `.runner_trust_rules` in its own `workflow:` (the block is optional; if used, it goes last, after the `when: never` exclusions). Protected refs depend on that instance variable existing. Never define it empty: GitLab drops an empty tag, which would let a protected job reach any runner.
 - `scripts/python/check-runner-trust.py <project> <ref>` (GITLAB_TOKEN) checks a project's merged config through ci/lint.
 
 ## NFS Locking Requirement

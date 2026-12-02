@@ -131,12 +131,12 @@ def test_job_defaults_route_by_runner_trust() -> None:
 
 
 @pytest.mark.parametrize("path", sorted(TEMPLATES.glob("*.yml")), ids=lambda path: path.name)
-def test_templates_with_trust_tags_default_to_trusted(path: Path) -> None:
+def test_templates_with_trust_tags_default_to_untrusted(path: Path) -> None:
     merged = _merge_includes(path, [])
     routed = [name for name, value in _load(path).items() if isinstance(value, dict) and check.TRUST_TAG in value.get("tags", [])]
     if routed:
-        assert merged.get("variables", {}).get(check.TRUST_VARIABLE) == "trusted", (
-            f"{path.name} routes {routed} by {check.TRUST_TAG} but neither it nor its local includes default it to trusted"
+        assert merged.get("variables", {}).get(check.TRUST_VARIABLE) == "untrusted", (
+            f"{path.name} routes {routed} by {check.TRUST_TAG} but neither it nor its local includes default it to untrusted"
         )
     for name, value in _load(path).items():
         if isinstance(value, dict) and name not in check.GLOBAL_KEYWORDS:
@@ -164,7 +164,7 @@ def _run(tmp_path: Path, config: Dict[str, Any]) -> "subprocess.CompletedProcess
 
 
 ADOPTED = {
-    "variables": {"RUNNER_TRUST": "trusted"},
+    "variables": {"RUNNER_TRUST": "untrusted"},
     "workflow": {
         "rules": [
             {"if": "$CI_PIPELINE_SOURCE == \"merge_request_event\"", "when": "never"},
@@ -190,8 +190,18 @@ def test_adopted_config_has_no_finding(tmp_path: Path) -> None:
     assert "every job is routed by runner trust" in result.stdout
 
 
-def test_unadopted_config_names_untagged_jobs_and_missing_rule(tmp_path: Path) -> None:
+def test_workflow_without_rule_block_relies_on_the_default(tmp_path: Path) -> None:
+    config: Dict[str, Any] = copy.deepcopy(ADOPTED)
+    config["workflow"]["rules"] = [{"if": "$CI_COMMIT_BRANCH"}, {"if": "$CI_COMMIT_TAG"}]
+
+    result = _run(tmp_path, config)
+
+    assert result.returncode == 0, result.stdout
+
+
+def test_unadopted_config_names_untagged_jobs(tmp_path: Path) -> None:
     config = {
+        "variables": {"RUNNER_TRUST": "untrusted"},
         "workflow": {"rules": [{"if": "$CI_COMMIT_BRANCH"}]},
         "sync": {"script": ["sync"], "tags": ["data-cache-storage", "fast"]},
         "lint": {"script": ["lint"]},
@@ -203,7 +213,6 @@ def test_unadopted_config_names_untagged_jobs_and_missing_rule(tmp_path: Path) -
     assert result.returncode == 1
     findings = result.stdout.splitlines()[:-1]
     assert findings == [
-        "workflow: no rule sets RUNNER_TRUST (add .runner_trust_rules last in workflow:rules)",
         "job sync: tags ['data-cache-storage', 'fast'] lack $RUNNER_TRUST",
         "job lint: tags [] lack $RUNNER_TRUST",
     ]
@@ -212,11 +221,6 @@ def test_unadopted_config_names_untagged_jobs_and_missing_rule(tmp_path: Path) -
 @pytest.mark.parametrize(
     "change, finding",
     [
-        pytest.param(
-            lambda c: c["workflow"]["rules"].insert(1, {"if": "$CI_COMMIT_TAG"}),
-            "workflow rule 2 (if: $CI_COMMIT_TAG): starts a pipeline without setting RUNNER_TRUST",
-            id="rule-without-variable",
-        ),
         pytest.param(
             lambda c: c["workflow"]["rules"].insert(1, {"variables": {"RUNNER_TRUST": "untrusted"}}),
             'workflow rule 2 (if: <always>): sets RUNNER_TRUST="untrusted" without requiring $CI_COMMIT_REF_PROTECTED != "true"',
@@ -232,8 +236,13 @@ def test_unadopted_config_names_untagged_jobs_and_missing_rule(tmp_path: Path) -
         ),
         pytest.param(
             lambda c: c["variables"].update(RUNNER_TRUST=""),
-            'variables: global RUNNER_TRUST is "", not "trusted"',
+            'variables: global RUNNER_TRUST is "", not "untrusted"',
             id="empty-global-default",
+        ),
+        pytest.param(
+            lambda c: c["variables"].update(RUNNER_TRUST="trusted"),
+            'variables: global RUNNER_TRUST is "trusted", not "untrusted"',
+            id="trusted-global-default",
         ),
         pytest.param(
             lambda c: c["build"].update(variables={"RUNNER_TRUST": "untrusted"}),
