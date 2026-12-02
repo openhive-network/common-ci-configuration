@@ -7,10 +7,15 @@ import subprocess
 import time
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 import yaml
 
-from test_replay_running_lock_owner import JOBS, _GitLabLoader
+from test_replay_running_lock_owner import JOBS
+
+_GitLabLoader: Any = type("_GitLabLoader", (yaml.SafeLoader,), {})
+_GitLabLoader.add_constructor("!reference", lambda loader, node: loader.construct_sequence(node))
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DATA = ROOT / "scripts" / "build_data.sh"
