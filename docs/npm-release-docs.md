@@ -90,6 +90,12 @@ image: emsdk `5.0.2-19` writes Pages URLs, `5.0.2-18` and older still wiki URLs,
 so READMEs link to Pages once `EMSCRIPTEN_IMAGE_TAG` has moved to `5.0.2-19`
 ("Moving templates to a new image tag" in `docs/common-ci-images.md`).
 
+Projects that call `npm_set_doc_url.sh` directly with the old six arguments
+(source directory, project URL, ref name, ref protected, placeholder variable,
+file) keep working: the script then takes the Pages URL from `CI_PAGES_URL` and
+the tag from `CI_COMMIT_TAG`, so it writes the same URL as the template. It
+fails only when neither argument #7 nor `CI_PAGES_URL` is set.
+
 ## The deprecated `.npm_push_doc_template`
 
 `.npm_push_doc_template` used to commit the generated docs into the project
