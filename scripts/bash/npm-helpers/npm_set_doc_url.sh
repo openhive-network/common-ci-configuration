@@ -6,8 +6,15 @@ set -e
 PROJECT_DIR="${1:?Missing arg #1 specifying a project source directory}"
 REPLACE_ENV_NAME="${5:-GEN_DOC_URL}"
 REPLACE_FILE_PATH="${6:-${PROJECT_DIR}/README.md}"
-PAGES_URL="${7:?Missing arg #7 pointing the GitLab Pages URL of the project. It is provided by CI_PAGES_URL variable}"
-COMMIT_TAG="${8:-}"
+# Callers that predate arguments #7 and #8 pass six arguments; they get the URL
+# the template computes from the job's predefined variables. An argument #8
+# passed empty stays empty.
+PAGES_URL="${7:-${CI_PAGES_URL:-}}"
+COMMIT_TAG="${8-${CI_COMMIT_TAG:-}}"
+if [ -z "${PAGES_URL}" ]; then
+  echo "Missing arg #7 pointing the GitLab Pages URL of the project, and CI_PAGES_URL is not set either" >&2
+  exit 1
+fi
 
 pushd "${PROJECT_DIR}"
 

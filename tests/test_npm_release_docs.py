@@ -200,21 +200,44 @@ def test_deprecated_alias_only_keeps_the_docs_artifact(tmp_path: Path, has_docs:
     assert "must not run" not in result.stderr
 
 
-def _set_doc_url(tmp_path: Path, tag: str) -> str:
+def _set_doc_url(tmp_path: Path, *extra_args: str,
+                 env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess[str]:
     project = tmp_path / "project"
     project.mkdir()
     (project / "README.md").write_text("Docs: ${GEN_DOC_URL}\n")
     shutil.copy(SET_DOC_URL, tmp_path / SET_DOC_URL.name)
-    subprocess.run(["bash", str(tmp_path / SET_DOC_URL.name), str(project), "https://gitlab.example/hive/wax", "develop", "true",
-                    "GEN_DOC_URL", str(project / "README.md"), PAGES_URL + "/", tag],
-                   cwd=tmp_path, check=True, capture_output=True, text=True)
-    return (project / "README.md").read_text()
+    ci_env = {k: v for k, v in os.environ.items() if not k.startswith("CI_")}
+    return subprocess.run(["bash", str(tmp_path / SET_DOC_URL.name), str(project), "https://gitlab.example/hive/wax", "develop",
+                           "true", "GEN_DOC_URL", str(project / "README.md"), *extra_args],
+                          cwd=tmp_path, env={**ci_env, **(env or {})}, check=False, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("tag, url", [("1.2.0", f"{PAGES_URL}/1.2.0/"), ("", f"{PAGES_URL}/")])
 def test_readme_links_to_pages_docs(tmp_path: Path, tag: str, url: str) -> None:
-    assert _set_doc_url(tmp_path, tag) == f"Docs: {url}\n"
+    # The job's own variables must not override the URL and tag the template passes
+    result = _set_doc_url(tmp_path, PAGES_URL + "/", tag,
+                          env={"CI_PAGES_URL": "https://other.pages.example/", "CI_COMMIT_TAG": "9.9.9"})
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "project" / "README.md").read_text() == f"Docs: {url}\n"
     assert (tmp_path / "gen_doc.env").read_text() == f"GEN_DOC_URL={url}\n"
+
+
+@pytest.mark.parametrize("env, url", [
+    ({"CI_PAGES_URL": "https://x.pages.example/", "CI_COMMIT_TAG": "v1"}, "https://x.pages.example/v1/"),
+    ({"CI_PAGES_URL": "https://x.pages.example/"}, "https://x.pages.example/"),
+])
+def test_six_argument_callers_get_the_url_from_ci_variables(tmp_path: Path, env: Dict[str, str], url: str) -> None:
+    result = _set_doc_url(tmp_path, env=env)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "project" / "README.md").read_text() == f"Docs: {url}\n"
+    assert (tmp_path / "gen_doc.env").read_text() == f"GEN_DOC_URL={url}\n"
+
+
+def test_missing_pages_url_fails_naming_both_sources(tmp_path: Path) -> None:
+    result = _set_doc_url(tmp_path)
+    assert result.returncode != 0
+    assert "arg #7" in result.stderr and "CI_PAGES_URL" in result.stderr
+    assert (tmp_path / "project" / "README.md").read_text() == "Docs: ${GEN_DOC_URL}\n"
 
 
 def test_build_template_passes_pages_url_and_tag() -> None:
