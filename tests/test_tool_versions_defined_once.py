@@ -51,7 +51,11 @@ TOOL_VARIABLES = (
 CHECKSUM_VARIABLES = ("SCCACHE_SHA256",)
 # Base image versions, passed to Dockerfiles like the tool versions
 BASE_IMAGE_VARIABLES = ("EMSCRIPTEN_VERSION", "ALPINE_VERSION")
-BUILD_ARG_VARIABLES = TOOL_VARIABLES + CHECKSUM_VARIABLES + BASE_IMAGE_VARIABLES
+# Browser extensions emsdk preinstalls, passed to its build like the tool versions
+BROWSER_EXTENSION_VARIABLES = ("HIVE_KEYCHAIN_EXTENSION_VERSION", "METAMASK_EXTENSION_VERSION")
+BUILD_ARG_VARIABLES = (
+    TOOL_VARIABLES + CHECKSUM_VARIABLES + BASE_IMAGE_VARIABLES + BROWSER_EXTENSION_VARIABLES
+)
 # Versions no file but docker-bake.hcl (and the CI variable below) may spell out
 REPO_WIDE_VARIABLES = (
     "DOCKER_VERSION",
@@ -621,7 +625,7 @@ def test_docker_build_args_override_ccc_node_version(tmp_path: Path) -> None:
 def test_bake_target_tag_expands_bake_variables() -> None:
     defaults = _bake_defaults()
 
-    assert _bake_target_tag("emsdk") == f"{defaults['EMSCRIPTEN_VERSION']}-19"
+    assert _bake_target_tag("emsdk") == f"{defaults['EMSCRIPTEN_VERSION']}-20"
     assert _bake_target_tag("alpine") == defaults["ALPINE_VERSION"]
 
 

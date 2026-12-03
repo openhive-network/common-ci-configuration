@@ -167,7 +167,9 @@ WebAssembly build environment with Emscripten toolchain and pre-compiled depende
 - Pre-compiled WASM libraries: Boost, OpenSSL, secp256k1
 - Build tools: ninja, autoconf, libtool, protobuf, sccache (`SCCACHE_VERSION`)
 
-**Current version:** `5.0.2-19` (`npm_set_doc_url.sh` writes the GitLab Pages
+**Current version:** `5.0.2-20` (pins and records its preinstalled browser
+extensions, Hive Keychain 4.1.7 and MetaMask 13.59.0.0, the versions
+`5.0.2-19` carries, see "Browser extensions"; `5.0.2-19`: `npm_set_doc_url.sh` writes the GitLab Pages
 URL of the release docs into READMEs instead of a wiki URL, and
 `npm_push_doc.sh` is gone, see `docs/npm-release-docs.md`; `5.0.2-18` preloads hb-auth
 1.28.4-rc0-stable.261123185133, whose `Client` has `checkCredential`,
@@ -193,6 +195,44 @@ catalog's; `5.0.2-4`: Node 24, Playwright 1.59; `5.0.2-3` has Node 22)
 **Used by the templates:** `5.0.2-19` (`EMSCRIPTEN_IMAGE_TAG` in
 `templates/npm_projects.gitlab-ci.yml`; it moves only after the tag is
 published, see "Moving templates to a new image tag")
+
+**Browser extensions:** `/home/emscripten/preinstalled_browser_extensions/`
+holds Hive Keychain (`Hive-Keychain/`) and MetaMask (`Meta-mask/`) unpacked,
+for consumers' browser tests to load, and `versions.txt` there names their
+versions (`docker run --rm <image> cat
+/home/emscripten/preinstalled_browser_extensions/versions.txt`):
+
+| emsdk tag | Hive Keychain | MetaMask |
+|-----------|---------------|----------|
+| `5.0.2-20` | 4.1.7 | 13.59.0.0 |
+| `5.0.2-19` (unpinned) | 4.1.7 | 13.59.0.0 |
+| `5.0.2-18` (unpinned) | 4.1.5 | not recorded |
+| `5.0.2-10` (unpinned) | 3.15.8 | not recorded |
+
+`HIVE_KEYCHAIN_EXTENSION_VERSION` and `METAMASK_EXTENSION_VERSION` in
+`docker-bake.hcl` declare the versions (each extension's `manifest.json`
+`version`). `scripts/bash/npm-helpers/npm_download_browser_extensions.sh`
+installs them and fails the build, naming the extension and both versions,
+when an installed one has another version. The Chrome Web Store update
+endpoint serves only the newest release, and the build fetches no release
+artifacts from the extensions' own repositories (they are not checked to be
+the packages the Store serves, which consumers test against), so both
+extensions use the same two sources:
+
+- **An earlier emsdk image** (`BROWSER_EXTENSIONS_SOURCE_IMAGE`, pinned by
+  digest, now `5.0.2-19`): its unpacked extension is copied and kept while it
+  has the declared version. This makes a rebuild reproducible after upstream
+  releases, without vendoring the CRX files (tens of MB) in the repository.
+- **The Chrome Web Store**, for an extension whose copy has another version:
+  the deliberate bump path.
+
+To bump an extension, set its declared version to the release the Store serves
+now (a mismatch fails the build and names it), check consumers' browser tests
+against it (Keychain 4.x, for example, closes `popup.html` pages and changed its
+onboarding), and move the emsdk tag. After that tag is published, point
+`BROWSER_EXTENSIONS_SOURCE_IMAGE` at it (with its digest, from `docker buildx
+imagetools inspect`), so later rebuilds copy the bumped version instead of
+downloading it again.
 
 **Ubuntu release:** the image's Ubuntu (24.04 for emsdk 5.0.2) is chosen by the
 upstream emscripten/emsdk image. The twiggy/bloaty builder stage builds on that
