@@ -164,6 +164,21 @@ variable "SCCACHE_VERSION" {
 variable "SCCACHE_SHA256" {
   default = "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd"
 }
+# Browser extensions preinstalled in emsdk for consumers' browser tests (Hive
+# Keychain and MetaMask, by their manifest.json version); the build fails when
+# an installed one has another version. They are kept from
+# BROWSER_EXTENSIONS_SOURCE_IMAGE while it has the declared version, otherwise
+# downloaded from the Chrome Web Store, which serves only the newest release.
+# Bumping one means a new emsdk tag (docs/common-ci-images.md, "Browser extensions")
+variable "HIVE_KEYCHAIN_EXTENSION_VERSION" {
+  default = "4.1.7"
+}
+variable "METAMASK_EXTENSION_VERSION" {
+  default = "13.59.0.0"
+}
+variable "BROWSER_EXTENSIONS_SOURCE_IMAGE" {
+  default = "registry.gitlab.syncad.com/hive/common-ci-configuration/emsdk:5.0.2-19@sha256:cd565f48f5114965a116701f6e1b860ded3d3a0b89668e3f241c2c4faf7aef75"
+}
 # Image version tags, bumped when an image changes in a way consumers should be
 # able to pin; most consumers follow TEST_TOOLS_MOVING_TAG instead
 variable "PYTHON_TEST_TOOLS_IMAGE_VERSION" {
@@ -282,7 +297,7 @@ target "python-scripts" {
 
 target "emsdk" {
   dockerfile = "Dockerfile.emscripten"
-  tags = generate-tags("emsdk", "${EMSCRIPTEN_VERSION}-19")
+  tags = generate-tags("emsdk", "${EMSCRIPTEN_VERSION}-20")
   cache-from = generate-cache-from("emsdk", "${EMSCRIPTEN_VERSION}")
   cache-to = generate-cache-to("emsdk", "${EMSCRIPTEN_VERSION}")
   args = {
@@ -293,7 +308,10 @@ target "emsdk" {
     PNPM_VERSION = "${PNPM_VERSION}",
     PLAYWRIGHT_VERSION = "${PLAYWRIGHT_VERSION}",
     SCCACHE_VERSION = "${SCCACHE_VERSION}",
-    SCCACHE_SHA256 = "${SCCACHE_SHA256}"
+    SCCACHE_SHA256 = "${SCCACHE_SHA256}",
+    HIVE_KEYCHAIN_EXTENSION_VERSION = "${HIVE_KEYCHAIN_EXTENSION_VERSION}",
+    METAMASK_EXTENSION_VERSION = "${METAMASK_EXTENSION_VERSION}",
+    BROWSER_EXTENSIONS_SOURCE_IMAGE = "${BROWSER_EXTENSIONS_SOURCE_IMAGE}"
   }
 }
 

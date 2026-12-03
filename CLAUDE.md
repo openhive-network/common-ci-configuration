@@ -128,6 +128,7 @@ find-upstream-image.sh \
 
 - Python version: `docker-bake.hcl` (`PYTHON_VERSION`, `PYTHON_RUNTIME_VERSION`)
 - Emscripten version: `docker-bake.hcl` (`EMSCRIPTEN_VERSION`)
+- emsdk's preinstalled browser extensions: `docker-bake.hcl` (`HIVE_KEYCHAIN_EXTENSION_VERSION`, `METAMASK_EXTENSION_VERSION`, kept from `BROWSER_EXTENSIONS_SOURCE_IMAGE` or downloaded from the Chrome Web Store; the build fails on another version), see "Browser extensions" in `docs/common-ci-images.md`
 - Docker CLI/dind version: `docker-bake.hcl` (`DOCKER_VERSION`, plus `DOCKER_COMPOSE_PLUGIN_VERSION` / `DOCKER_BUILDX_PLUGIN_VERSION`); `.gitlab-ci.yml` repeats `DOCKER_VERSION` as a CI variable, kept equal by `tests/test_tool_versions_defined_once.py`
 - emsdk image tag for consumers: `templates/npm_projects.gitlab-ci.yml` (`EMSCRIPTEN_IMAGE_TAG`) alpine tag `templates/base.gitlab-ci.yml` (`ALPINE_IMAGE_TAG`) and ci-base-image tag `templates/python_projects.gitlab-ci.yml` (`PYTHON_IMAGE_TAG`); templates cannot read bake variables, so the test checks each names the tag `docker-bake.hcl` builds or an earlier one, never a later one (see below)
 - npm package pins (Hive libraries, React/Next, Vue/Nuxt, Tailwind, build tooling): the catalogs in `pnpm-config/pnpm-workspace.yaml`, referenced only as `catalog:<name>`, consumed by symlinking the file or, in monorepos, merging it with `scripts/python/pnpm-catalog-sync.py`; the emsdk and node-test-tools images preload them (`scripts/python/pnpm-catalog-manifest.py`)
