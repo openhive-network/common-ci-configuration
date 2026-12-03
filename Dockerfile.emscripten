@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1.5
 ARG EMSCRIPTEN_VERSION
+# An earlier emsdk image whose unpacked browser extensions are kept when they
+# have the declared versions (the Chrome Web Store serves only the newest release)
+ARG BROWSER_EXTENSIONS_SOURCE_IMAGE
 FROM registry.gitlab.syncad.com/hive/common-ci-configuration/mirrors/emscripten-emsdk-${EMSCRIPTEN_VERSION} AS pure_emscripten_sdk
 
 # Build stage for WASM analysis tools (twiggy and bloaty). Built on the emsdk
@@ -238,11 +241,19 @@ COPY --chown=emscripten --from=emscripten_openssl_builder /emsdk/upstream/emscri
 COPY --chown=emscripten --from=emscripten_openssl_builder /emsdk/upstream/emscripten/cache/sysroot/libx32/ /emsdk/upstream/emscripten/cache/sysroot/lib/wasm32-emscripten/
 COPY --chown=emscripten --from=emscripten_openssl_builder /emsdk/upstream/emscripten/cache/sysroot/libx32/pkgconfig/* /emsdk/upstream/emscripten/cache/sysroot/lib/pkgconfig/
 
+FROM ${BROWSER_EXTENSIONS_SOURCE_IMAGE} AS browser_extensions_source
+
 FROM emscripten_builder AS supplemented_emscripten_builder
+
+ARG HIVE_KEYCHAIN_EXTENSION_VERSION
+ARG METAMASK_EXTENSION_VERSION
 
 USER emscripten
 WORKDIR /home/emscripten
 
 ADD --chown=emscripten ./scripts/bash/npm-helpers /home/emscripten/scripts/
+
+COPY --chown=emscripten --from=browser_extensions_source /home/emscripten/preinstalled_browser_extensions/Hive-Keychain/ /home/emscripten/preinstalled_browser_extensions/Hive-Keychain/
+COPY --chown=emscripten --from=browser_extensions_source /home/emscripten/preinstalled_browser_extensions/Meta-mask/ /home/emscripten/preinstalled_browser_extensions/Meta-mask/
 
 RUN /home/emscripten/scripts/npm_download_browser_extensions.sh /home/emscripten/preinstalled_browser_extensions
