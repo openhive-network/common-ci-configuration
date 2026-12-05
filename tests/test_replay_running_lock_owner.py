@@ -122,7 +122,7 @@ def _stub(path: Path, body: str) -> Path:
 @pytest.mark.parametrize("job", JOBS)
 @pytest.mark.parametrize(("get_status", "replays"), [(2, False), (1, True)])
 def test_cache_lookup_replays_only_on_a_miss(tmp_path: Path, job: str, get_status: int, replays: bool) -> None:
-    cache_manager = _stub(tmp_path / "cache-manager.sh", f'[[ "$1" == get ]] && exit {get_status}; exit 0')
+    cache_manager = _stub(tmp_path / "cache-manager.sh", f'[[ "$1" == check-local ]] && exit 1; [[ "$1" == get ]] && exit {get_status}; exit 0')
     replayed = tmp_path / "replayed"
     build_data = _stub(tmp_path / "build_data.sh", f'touch "{replayed}"')
     scripts = tmp_path / "scripts"
