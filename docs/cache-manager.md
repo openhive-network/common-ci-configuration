@@ -76,6 +76,16 @@ On NFS cache hit, the tar is also copied to local cache for future use on the sa
 
 **Stale and failed extractions:** a `<local-dest>` with a `datadir/` but no completion marker (an interrupted extraction or a replay, possibly with subdirectories owned by another uid) is removed before extracting. When tar fails, `get` logs the job uid and the owner and mode of the first path tar reported (or its nearest inspectable ancestor), and removes the partial tree under the lock.
 
+An extraction writes `.extraction_started` before the tar and removes it after the completion marker, so a tree still carrying it was left by an interrupted extraction.
+
+### check-local
+
+```bash
+cache-manager.sh check-local <local-dest>
+```
+
+Tells whether `<local-dest>` already holds a usable tree, so the caller can skip `get`. Exits `0` when `datadir/status` is `0` and the tree is either a complete extraction (`.extraction_complete` present) or a finished replay (no `.extraction_started` either: `build_data.sh` writes `status` only after the replay ends and never removes a datadir whose status is `0`). The test runs under a shared lock on `<local-dest>.lock`, taken without waiting: while another job's `get` holds it exclusively, `check-local` exits `1` at once, and the caller's `get` then waits for that extraction and reuses it (or exits `2`). A `datadir/status` of `0` alone is not enough, since a cache tar can place it long before the rest of the datadir. The `prepare_haf_data`/`prepare_hived_data` templates run it as their step 1.
+
 ### put
 
 ```bash
@@ -97,7 +107,7 @@ This "local-first" approach ensures the builder always has a local cache after P
 - Skips if cache already exists on NFS (but ensures local copy exists)
 - Uses atomic rename (`.tmp` → `.tar`) to prevent partial writes
 - Excludes `datadir/blockchain` from hive/haf caches (jobs use local block_log mount)
-- Excludes per-run state from every cache: `replay_running` (extracted with its original mtime it would look like a stale replay lock to `build_data.sh`), `consumers/` and `.extraction_complete`. `get` also removes a `replay_running` that older tars still carry.
+- Excludes per-run state from every cache: `replay_running` (extracted with its original mtime it would look like a stale replay lock to `build_data.sh`), `consumers/`, `.extraction_complete` and `.extraction_started`. `get` also removes a `replay_running` that older tars still carry.
 
 ### cleanup
 
