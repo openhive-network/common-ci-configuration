@@ -228,7 +228,7 @@ def test_hive_catalog_pins_stable_builds_of_the_current_line() -> None:
 
 
 def test_hive_catalog_beekeeper_is_the_large_buffer_fixed_line_and_overrides_the_signers_pin() -> None:
-    """The signers depend on exactly a 1.28.8 beekeeper; without the override consumers get both builds."""
+    """The override keeps one beekeeper when a consumer's other packages pin another build."""
     workspace = yaml.safe_load(PNPM_CATALOG.read_text())
 
     assert re.fullmatch(r"1\.28\.9-rc0-stable\.\d{12}", str(workspace["catalogs"]["hiveio-toolset"]["@hiveio/beekeeper"]))
