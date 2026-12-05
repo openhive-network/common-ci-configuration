@@ -138,7 +138,7 @@ variables:
 #   COMMON_CI_REF: Git ref for common-ci-configuration scripts (default: develop)
 #
 # Cache behavior:
-#   1. Check local cache at DATA_CACHE_DIR
+#   1. Check for a complete local cache at DATA_CACHE_DIR (cache-manager check-local)
 #   2. If miss, check NFS cache via cache-manager
 #   3. If miss, run replay and push to NFS
 #
@@ -181,13 +181,11 @@ variables:
       LOCAL_CACHE_HIT=false
       NFS_CACHE_HIT=false
 
-      # 1. Check if local cache already exists at the expected path
-      if [[ -d "${DATA_CACHE_DIR}/datadir" && -f "${DATA_CACHE_DIR}/datadir/status" ]]; then
-        LOCAL_STATUS=$(cat "${DATA_CACHE_DIR}/datadir/status" 2>/dev/null || echo "1")
-        if [[ "$LOCAL_STATUS" == "0" ]]; then
-          echo "Local cache hit for HAF commit $CACHE_KEY at ${DATA_CACHE_DIR}"
-          LOCAL_CACHE_HIT=true
-        fi
+      # 1. Check if a complete local cache already exists at the expected path
+      # (a tree another job is still extracting is not one: step 2 waits for it)
+      if [[ -x "$CACHE_MANAGER" ]] && "$CACHE_MANAGER" check-local "${DATA_CACHE_DIR}"; then
+        echo "Local cache hit for HAF commit $CACHE_KEY at ${DATA_CACHE_DIR}"
+        LOCAL_CACHE_HIT=true
       fi
 
       # 2. If no local cache, try to get from NFS via cache-manager
@@ -383,7 +381,7 @@ variables:
 #   COMMON_CI_REF: Git ref for common-ci-configuration scripts (default: develop)
 #
 # Cache behavior:
-#   1. Check local cache at DATA_CACHE_DIR
+#   1. Check for a complete local cache at DATA_CACHE_DIR (cache-manager check-local)
 #   2. If miss, check NFS cache via cache-manager
 #   3. If miss, run replay and push to NFS
 #
@@ -434,13 +432,11 @@ variables:
       LOCAL_CACHE_HIT=false
       NFS_CACHE_HIT=false
 
-      # 1. Check if local cache already exists at the expected path
-      if [[ -d "${DATA_CACHE_DIR}/datadir" && -f "${DATA_CACHE_DIR}/datadir/status" ]]; then
-        LOCAL_STATUS=$(cat "${DATA_CACHE_DIR}/datadir/status" 2>/dev/null || echo "1")
-        if [[ "$LOCAL_STATUS" == "0" ]]; then
-          echo "Local cache hit for HIVE commit $CACHE_KEY at ${DATA_CACHE_DIR}"
-          LOCAL_CACHE_HIT=true
-        fi
+      # 1. Check if a complete local cache already exists at the expected path
+      # (a tree another job is still extracting is not one: step 2 waits for it)
+      if [[ -x "$CACHE_MANAGER" ]] && "$CACHE_MANAGER" check-local "${DATA_CACHE_DIR}"; then
+        echo "Local cache hit for HIVE commit $CACHE_KEY at ${DATA_CACHE_DIR}"
+        LOCAL_CACHE_HIT=true
       fi
 
       # 2. If no local cache, try to get from NFS via cache-manager

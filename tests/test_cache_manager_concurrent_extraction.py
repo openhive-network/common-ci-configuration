@@ -119,6 +119,7 @@ def test_put_leaves_per_run_state_out_of_the_tar(tmp_path: Path) -> None:
     (source / "consumers").mkdir()
     (source / "consumers" / "1111").touch()
     (source / ".extraction_complete").write_text("job_id=1\n")
+    (source / ".extraction_started").touch()
 
     result = _run(tmp_path, "put", "myapp", "key1", str(source))
 
@@ -127,4 +128,5 @@ def test_put_leaves_per_run_state_out_of_the_tar(tmp_path: Path) -> None:
     with tarfile.open(tmp_path / "nfs" / "myapp" / "key1.tar") as tar:
         names = set(tar.getnames())
     assert "./datadir/state" in names
-    assert not names & {"./replay_running", "./consumers", "./consumers/1111", "./.extraction_complete"}
+    assert not names & {"./replay_running", "./consumers", "./consumers/1111", "./.extraction_complete",
+                         "./.extraction_started"}

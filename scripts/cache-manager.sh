@@ -7,6 +7,7 @@
 #
 # Usage:
 #   cache-manager.sh get <cache-type> <cache-key> <local-dest>
+#   cache-manager.sh check-local <local-dest>          # Exit 0 if <local-dest> holds a complete tree
 #   cache-manager.sh put <cache-type> <cache-key> <local-source>
 #   cache-manager.sh cleanup <cache-type> [--max-size-gb N] [--max-age-days N]
 #   cache-manager.sh cleanup-local [--max-size-gb N]   # Clean local cache only
@@ -40,6 +41,11 @@
 # Exit status of get: 0 cache ready at <local-dest>, 2 another job's extraction into
 # <local-dest> was still running after CACHE_EXTRACT_LOCK_TIMEOUT (not a miss: do not
 # rebuild into <local-dest>), any other non-zero value a miss or failure.
+#
+# Exit status of check-local: 0 when <local-dest> holds a complete tree with datadir/status 0
+# (an extraction that wrote its completion marker, or a finished replay) and no extraction
+# holds <local-dest>.lock; 1 otherwise, so the caller falls through to get, which waits for
+# the extraction or replaces the tree.
 
 set -euo pipefail
 
@@ -86,6 +92,9 @@ SHARED_BLOCK_LOG_NFS="${SHARED_BLOCK_LOG_NFS:-/nfs/ci-cache/hive/blockchain/bloc
 # Completion marker - written after successful extraction to indicate cache is valid
 # If this file is missing, the extraction was interrupted and the cache is incomplete
 CACHE_COMPLETION_MARKER=".extraction_complete"
+# Written before the tar starts and removed once the completion marker is down: a tree that
+# still carries it was left by an interrupted extraction, not produced by a replay
+_EXTRACTION_STARTED_MARKER=".extraction_started"
 
 EXIT_EXTRACTION_IN_PROGRESS=2
 _LOCK_WAIT_TIMED_OUT=75
@@ -93,7 +102,7 @@ _LOCK_WAIT_TIMED_OUT=75
 # Per-run state of a cache directory that must not travel inside a cache tar:
 # a replay_running extracted with its original mtime looks like a stale replay lock to
 # build_data.sh, and the marker must only ever be written by the extraction itself.
-_TAR_STATE_EXCLUDES="--exclude=./replay_running --exclude=./consumers --exclude=./${CACHE_COMPLETION_MARKER}"
+_TAR_STATE_EXCLUDES="--exclude=./replay_running --exclude=./consumers --exclude=./${CACHE_COMPLETION_MARKER} --exclude=./${_EXTRACTION_STARTED_MARKER}"
 
 # Logging
 _log() {
@@ -855,6 +864,10 @@ _extract_locked() {
         _error "mkdir -p ${dest_dir} failed"
         return 1
     fi
+    if ! : > "${dest_dir}/${_EXTRACTION_STARTED_MARKER}"; then
+        _error "Cannot write ${dest_dir}/${_EXTRACTION_STARTED_MARKER}"
+        return 1
+    fi
 
     local tar_size tar_errors extract_start
     tar_size=$(stat -c %s "$LOCAL_TAR_FILE" 2>/dev/null || echo 0)
@@ -882,6 +895,7 @@ _extract_locked() {
 
     # Must be the LAST step - if we get here, the cache is valid
     _write_completion_marker "$dest_dir"
+    rm -f "${dest_dir}/${_EXTRACTION_STARTED_MARKER}"
     _log "Wrote completion marker"
 }
 
@@ -1038,6 +1052,48 @@ cmd_get() {
     _log "Cache extraction complete and verified"
     _update_lru "$cache_type" "$cache_key"
     return 0
+}
+
+# Run under a shared hold of the destination lock, so no extraction is writing the tree
+_is_local_tree_complete() {
+    local dest_dir="$1"
+
+    if [[ "$(cat "${dest_dir}/datadir/status" 2>/dev/null)" != "0" ]]; then
+        return 1
+    fi
+    if _is_extraction_complete "$dest_dir"; then
+        return 0
+    fi
+    if [[ -e "${dest_dir}/${_EXTRACTION_STARTED_MARKER}" ]]; then
+        _log "Interrupted extraction at $dest_dir (no completion marker), not a local hit"
+        return 1
+    fi
+    # build_data.sh writes status only after the replay has finished and never removes a
+    # datadir whose status is 0, so this is a finished replay's tree
+    return 0
+}
+
+# CHECK-LOCAL: is <local-dest> a complete tree that can be used without get?
+cmd_check_local() {
+    local local_dest="$1"
+    local dest_lock="${local_dest}.lock"
+
+    [[ -f "${local_dest}/datadir/status" ]] || return 1
+
+    _touch_lock "$dest_lock"
+    # Not waiting here: a held lock sends the caller to get, which waits for the extraction
+    # and reuses it, or reports exit 2 when the wait times out
+    local check_status=0
+    (
+        flock -s -n 9 || exit "$_LOCK_WAIT_TIMED_OUT"
+        _is_local_tree_complete "$local_dest"
+    ) 9>>"$dest_lock" || check_status=$?
+
+    if [[ $check_status -eq $_LOCK_WAIT_TIMED_OUT ]]; then
+        _log "Another job holds the extraction lock on $local_dest, not a local hit"
+        return 1
+    fi
+    return "$check_status"
 }
 
 # PUT: Store cache as tar archive (NFS primary, local as fallback)
@@ -1977,7 +2033,7 @@ cmd_status() {
 
 # Main
 usage() {
-    head -21 "$0" | tail -19 | sed 's/^# //'
+    head -22 "$0" | tail -20 | sed 's/^# //'
     exit 1
 }
 
@@ -1991,6 +2047,11 @@ case "$cmd" in
         [[ $# -lt 3 ]] && { _error "get requires: <cache-type> <cache-key> <local-dest>"; exit 1; }
         _check_flock_support
         cmd_get "$@"
+        ;;
+    check-local)
+        [[ $# -lt 1 ]] && { _error "check-local requires: <local-dest>"; exit 1; }
+        _check_flock_support
+        cmd_check_local "$1"
         ;;
     put)
         [[ $# -lt 3 ]] && { _error "put requires: <cache-type> <cache-key> <local-source>"; exit 1; }
