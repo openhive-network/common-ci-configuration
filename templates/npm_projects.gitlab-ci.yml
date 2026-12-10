@@ -460,15 +460,21 @@ variables:
 # identity: no stored token.
 # gitlab.syncad.com is Community Edition, which has no Pages parallel deployments
 # (pages.path_prefix), so a deployment replaces the whole site. To keep earlier
-# releases the job starts from the site the previous release published: the
-# `public` artifact of this job in the most recently created earlier tag that has
-# one. For each earlier tag it lists the tag's pipelines (newest first) and their
-# successful jobs, and downloads the artifact of the newest successful job with
-# its own name, whatever the status of that job's pipeline (CI_JOB_TOKEN).
-# jobs/artifacts/<ref>/download is not used: it reads only the ref's latest
-# successful pipeline. A tag with no such job, or whose job kept no artifact
-# (404), is skipped. Any other answer fails the job rather than publish a site
-# without earlier releases.
+# releases each release stores its whole site in the project's generic package
+# registry (package release-docs, version <tag>, file public.zip, CI_JOB_TOKEN),
+# and the job starts from the site of the most recently created earlier tag that
+# stored one. A package is read by name and version, whatever the status of the
+# pipeline that uploaded it. A tag without a package (published before packages
+# were used) falls back to the `public` artifact of this job in the tag's latest
+# successful pipeline (jobs/artifacts/<tag>/download); a tag with neither (404) is
+# skipped. Any other answer fails the job rather than publish a site without
+# earlier releases. CI_JOB_TOKEN cannot list a project's pipelines or jobs, so
+# nothing else is searched.
+# A failed upload fails the job, so a release is never published without the
+# package the next release restores from: the project needs its package registry
+# enabled. A tag that is not a valid package version (letters, digits, `.`, `_`,
+# `+`, `-`) is published without a package, with a warning; later releases then
+# restore it only from its artifact.
 # The job therefore needs the same name in every release, and its artifact never
 # expires. public/index.html lists the releases (public/versions.txt, newest first).
 # The Pages site belongs to the whole project: a project already publishing other
@@ -490,69 +496,46 @@ variables:
 
   script:
     - test -f "${RELEASE_DOCS_DIR}/index.html" || { echo "No generated HTML documentation (index.html) in ${RELEASE_DOCS_DIR}" >&2; exit 1; }
-    - rm -rf public previous-pages previous-pages.zip pipelines.json jobs.json
+    - rm -rf public previous-pages previous-pages.zip release-docs.zip release-docs-upload.json
     - mkdir -p public
     - |
       gitlab_get() {
         curl --silent --show-error --location --output "$2" --write-out '%{http_code}' \
           --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/$1"
       }
+      url_encode() {
+        python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+      }
+      # GitLab's generic package version rule \A(\.?[\w+-]+\.?)+\z, written without nested repetition
+      is_package_version() {
+        printf '%s\n' "$1" | grep -Eqx '\.?[A-Za-z0-9_+-]+(\.{1,2}[A-Za-z0-9_+-]+)*\.?'
+      }
       restore_failed() {
-        echo "Cannot $1 of tag ${previous_tag} (HTTP $2): not publishing a site without the earlier releases" >&2
+        echo "Cannot fetch the $1 of tag ${previous_tag} (HTTP $2): not publishing a site without the earlier releases" >&2
         exit 1
       }
-      # ids of the items of the JSON array in file $1 (only those named $2 when given), highest first
-      json_ids() {
-        python3 -c 'import json, sys; items = json.load(open(sys.argv[1], encoding="utf-8")); print(" ".join(str(i["id"]) for i in sorted(items, key=lambda i: i["id"], reverse=True) if sys.argv[2:] in ([], [i.get("name")])))' "$@"
+      restore() {
+        python3 -m zipfile -e previous-pages.zip previous-pages
+        cp -a previous-pages/public/. public/
+        echo "Restored the releases published up to ${previous_tag} ($1)"
       }
-      # sets job_id to the newest successful ${CI_JOB_NAME} job in the pipelines of tag $1, or to ""
-      find_release_job() {
-        job_id=""
-        encoded_ref="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")"
-        pipeline_page=1
-        while :; do
-          http_status="$(gitlab_get "pipelines?ref=${encoded_ref}&order_by=id&sort=desc&per_page=100&page=${pipeline_page}" pipelines.json)"
-          [ "${http_status}" = 200 ] || restore_failed "list the pipelines" "${http_status}"
-          pipeline_ids="$(json_ids pipelines.json)"
-          for pipeline_id in ${pipeline_ids}; do
-            job_page=1
-            while :; do
-              http_status="$(gitlab_get "pipelines/${pipeline_id}/jobs?scope%5B%5D=success&per_page=100&page=${job_page}" jobs.json)"
-              [ "${http_status}" = 200 ] || restore_failed "list the jobs of pipeline ${pipeline_id}" "${http_status}"
-              job_ids="$(json_ids jobs.json "${CI_JOB_NAME}")"
-              if [ -n "${job_ids}" ]; then
-                job_id="${job_ids%% *}"
-                return 0
-              fi
-              [ "$(json_ids jobs.json | wc -w)" -eq 100 ] || break
-              job_page=$((job_page + 1))
-            done
-          done
-          [ "$(echo "${pipeline_ids}" | wc -w)" -eq 100 ] || return 0
-          pipeline_page=$((pipeline_page + 1))
-        done
-      }
+      encoded_job="$(url_encode "${CI_JOB_NAME}")"
       for previous_tag in $(git tag --sort=-creatordate); do
         [ "${previous_tag}" != "${CI_COMMIT_TAG}" ] || continue
-        find_release_job "${previous_tag}"
-        if [ -z "${job_id}" ]; then
-          echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag}"
-          continue
+        encoded_ref="$(url_encode "${previous_tag}")"
+        if is_package_version "${previous_tag}"; then
+          http_status="$(gitlab_get "packages/generic/release-docs/${encoded_ref}/public.zip" previous-pages.zip)"
+          case "${http_status}" in
+            200) restore package; break ;;
+            404) ;;
+            *) restore_failed "release-docs package" "${http_status}" ;;
+          esac
         fi
-        http_status="$(gitlab_get "jobs/${job_id}/artifacts" previous-pages.zip)"
+        http_status="$(gitlab_get "jobs/artifacts/${encoded_ref}/download?job=${encoded_job}" previous-pages.zip)"
         case "${http_status}" in
-          200)
-            python3 -m zipfile -e previous-pages.zip previous-pages
-            cp -a previous-pages/public/. public/
-            echo "Restored the releases published up to ${previous_tag} (job ${job_id})"
-            break
-            ;;
-          404)
-            echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag} (job ${job_id} kept none)"
-            ;;
-          *)
-            restore_failed "fetch the ${CI_JOB_NAME} artifact of job ${job_id}" "${http_status}"
-            ;;
+          200) restore artifact; break ;;
+          404) echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag}" ;;
+          *) restore_failed "${CI_JOB_NAME} artifact" "${http_status}" ;;
         esac
       done
     - rm -rf "public/${CI_COMMIT_TAG}"
@@ -576,6 +559,24 @@ variables:
               f"<body><h1>{html.escape(title)} documentation</h1>\n<ul>\n{items}\n</ul></body></html>\n"
           )
       PYTHON
+    - |
+      if is_package_version "${CI_COMMIT_TAG}"; then
+        python3 -m zipfile -c release-docs.zip public
+        package="release-docs/$(url_encode "${CI_COMMIT_TAG}")/public.zip"
+        http_status="$(curl --silent --show-error --output release-docs-upload.json --write-out '%{http_code}' \
+          --upload-file release-docs.zip --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${package}")"
+        case "${http_status}" in
+          2??) echo "Uploaded the site as package ${package}" ;;
+          *)
+            cat release-docs-upload.json >&2 || true
+            echo "Cannot upload the site as package ${package} (HTTP ${http_status}): the next release could not restore this one; is the project's package registry enabled?" >&2
+            exit 1
+            ;;
+        esac
+      else
+        echo "WARNING: tag ${CI_COMMIT_TAG} is not a valid generic package version: published without a release-docs package, later releases restore it from this job's artifact" >&2
+      fi
     - echo "GEN_DOC_URL=${CI_PAGES_URL}/${CI_COMMIT_TAG}/" > gen_doc.env
     - echo "Documentation of ${CI_COMMIT_TAG} published at ${CI_PAGES_URL}/${CI_COMMIT_TAG}/"
 

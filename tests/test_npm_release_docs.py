@@ -2,8 +2,10 @@
 
 .npm_release_docs_pages_template runs in tag pipelines only. Its script is run
 as GitLab would (entries joined under `set -eo pipefail`) in a git repository
-with tags, against a stand-in curl that answers the pipeline and job lists and
-the job artifact downloads of the GitLab API from a fixture of pipelines. The deprecated .npm_push_doc_template alias and
+with tags, against a stand-in curl that serves the generic package registry
+(download and upload) and the jobs/artifacts/<ref>/download endpoint of the
+GitLab API from fixtures, and refuses (403) the pipeline and job lists, which
+CI_JOB_TOKEN cannot read. The deprecated .npm_push_doc_template alias and
 npm_set_doc_url.sh are run the same way.
 """
 
@@ -29,40 +31,36 @@ import json, os, re, shutil, sys, urllib.parse
 args = sys.argv[1:]
 output = args[args.index("--output") + 1]
 assert args[args.index("--header") + 1] == "JOB-TOKEN: " + os.environ["CI_JOB_TOKEN"]
+upload = args[args.index("--upload-file") + 1] if "--upload-file" in args else None
 with open(os.environ["CURL_LOG"], "a", encoding="utf-8") as log:
-    log.write(args[-1] + "\\n")
+    log.write(("PUT " if upload else "GET ") + args[-1] + "\\n")
 url = urllib.parse.urlsplit(args[-1])
 path = url.path.split("/projects/" + os.environ["CI_PROJECT_ID"] + "/", 1)[1]
 query = urllib.parse.parse_qs(url.query)
-gitlab = json.loads(open(os.environ["GITLAB"], encoding="utf-8").read())
-def page(items):
-    size, number = int(query["per_page"][0]), int(query["page"][0])
-    with open(output, "w", encoding="utf-8") as out:
-        json.dump(sorted(items, key=lambda i: -i["id"])[(number - 1) * size:number * size], out)
-    print("200", end="")
-if path in gitlab["statuses"]:
-    print(gitlab["statuses"][path], end="")
-elif path == "pipelines":
-    page([p for p in gitlab["pipelines"] if p["ref"] == query["ref"][0]])
-elif re.fullmatch(r"pipelines/[0-9]+/jobs", path):
-    pipeline = next(p for p in gitlab["pipelines"] if str(p["id"]) == path.split("/")[1])
-    page([j for j in pipeline["jobs"] if j["status"] in query.get("scope[]", [j["status"]])])
-elif re.fullmatch(r"jobs/[0-9]+/artifacts", path) and os.path.exists(os.path.join(os.environ["ARTIFACTS"], path.split("/")[1] + ".zip")):
-    shutil.copy(os.path.join(os.environ["ARTIFACTS"], path.split("/")[1] + ".zip"), output)
-    print("200", end="")
+statuses = json.loads(open(os.environ["STATUSES"], encoding="utf-8").read())
+package = re.fullmatch(r"packages/generic/release-docs/([^/]+)/public[.]zip", path)
+artifact = re.fullmatch(r"jobs/artifacts/([^/]+)/download", path)
+def serve(directory, name):
+    source = os.path.join(os.environ[directory], urllib.parse.unquote(name) + ".zip")
+    if not os.path.exists(source):
+        return "404"
+    shutil.copy(source, output)
+    return "200"
+if path in statuses:
+    status = statuses[path]
+elif path.startswith("pipelines") or re.match(r"jobs/[0-9]+(/|$)", path):
+    status = "403"
+elif package and upload:
+    shutil.copy(upload, os.path.join(os.environ["UPLOADS"], urllib.parse.unquote(package.group(1)) + ".zip"))
+    status = "201"
+elif package:
+    status = serve("PACKAGES", package.group(1))
+elif artifact and query.get("job") == [os.environ["CI_JOB_NAME"]]:
+    status = serve("ARTIFACTS", artifact.group(1))
 else:
-    print("404", end="")
+    status = "404"
+print(status, end="")
 """
-
-
-def _job(files: Optional[Dict[str, str]] = None, name: str = PAGES_JOB, status: str = "success") -> Dict[str, Any]:
-    """A job of a fixture pipeline; `files` is its `public` artifact (none when None)."""
-    return {"name": name, "status": status, "files": files}
-
-
-def _pipeline(ref: str, *jobs: Dict[str, Any], status: str = "success") -> Dict[str, Any]:
-    """A fixture pipeline of `ref`; pipelines get ids in the order they are listed."""
-    return {"ref": ref, "status": status, "jobs": list(jobs)}
 
 
 class _Reference(List[Any]):
@@ -87,18 +85,20 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
 
 
-def _write_artifact(path: Path, files: Dict[str, str]) -> None:
+def _write_site(path: Path, files: Dict[str, str]) -> None:
     with zipfile.ZipFile(path, "w") as archive:
         for name, content in files.items():
             archive.writestr(f"public/{name}", content)
 
 
-def _publish(tmp_path: Path, tags: List[str], pipelines: List[Dict[str, Any]],
+def _publish(tmp_path: Path, tags: List[str], packages: Optional[Dict[str, Dict[str, str]]] = None,
+             artifacts: Optional[Dict[str, Dict[str, str]]] = None,
              statuses: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess[str]:
     """Runs the pages job for the last of `tags` (created in order) in tmp_path/repo.
 
-    `statuses` maps an API path (relative to the project) to the HTTP status it answers.
-    Jobs get ids in the order they are listed, starting at 1.
+    `packages` maps a tag to the files of its release-docs package, `artifacts` a tag to
+    the `public` artifact of the job in its latest successful pipeline. `statuses` maps an
+    API path (relative to the project) to the HTTP status it answers.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -108,19 +108,13 @@ def _publish(tmp_path: Path, tags: List[str], pipelines: List[Dict[str, Any]],
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", tag, "-m", tag],
                        check=True, capture_output=True,
                        env={**os.environ, "GIT_COMMITTER_DATE": f"2026-01-{number + 1:02d}T00:00:00"})
-    fixtures = tmp_path / "artifacts"
-    fixtures.mkdir()
-    job_id = 0
-    listed = []
-    for pipeline_id, pipeline in enumerate(pipelines, start=1000):
-        jobs = []
-        for job in pipeline["jobs"]:
-            job_id += 1
-            if job["files"] is not None:
-                _write_artifact(fixtures / f"{job_id}.zip", job["files"])
-            jobs.append({"id": job_id, "name": job["name"], "status": job["status"]})
-        listed.append({"id": pipeline_id, "ref": pipeline["ref"], "status": pipeline["status"], "jobs": jobs})
-    (tmp_path / "gitlab.json").write_text(json.dumps({"pipelines": listed, "statuses": statuses or {}}))
+    for directory, sites in (("packages", packages), ("artifacts", artifacts)):
+        (tmp_path / directory).mkdir()
+        for tag, files in (sites or {}).items():
+            (tmp_path / directory / f"{tag}.zip").parent.mkdir(parents=True, exist_ok=True)
+            _write_site(tmp_path / directory / f"{tag}.zip", files)
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "statuses.json").write_text(json.dumps(statuses or {}))
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "curl").write_text(STUB_CURL)
@@ -131,8 +125,10 @@ def _publish(tmp_path: Path, tags: List[str], pipelines: List[Dict[str, Any]],
     (tmp_path / "curl.log").touch()
     return _run_script(".npm_release_docs_pages_template", repo, {
         "PATH": f"{tools}:{os.environ['PATH']}",
-        "ARTIFACTS": str(fixtures),
-        "GITLAB": str(tmp_path / "gitlab.json"),
+        "PACKAGES": str(tmp_path / "packages"),
+        "ARTIFACTS": str(tmp_path / "artifacts"),
+        "UPLOADS": str(tmp_path / "uploads"),
+        "STATUSES": str(tmp_path / "statuses.json"),
         "CURL_LOG": str(tmp_path / "curl.log"),
         "CI_COMMIT_TAG": tags[-1],
         "CI_JOB_NAME": PAGES_JOB,
@@ -143,6 +139,17 @@ def _publish(tmp_path: Path, tags: List[str], pipelines: List[Dict[str, Any]],
         "CI_PAGES_URL": PAGES_URL,
         "RELEASE_DOCS_DIR": str(docs),
     })
+
+
+def _requests(tmp_path: Path) -> List[str]:
+    """The API calls of the job, as `<method> <path relative to the project>`."""
+    return [line.replace("https://gitlab.example/api/v4/projects/42/", "")
+            for line in (tmp_path / "curl.log").read_text().splitlines()]
+
+
+def _uploaded(tmp_path: Path, tag: str) -> Dict[str, str]:
+    with zipfile.ZipFile(tmp_path / "uploads" / f"{tag}.zip") as archive:
+        return {name: archive.read(name).decode() for name in archive.namelist() if not name.endswith("/")}
 
 
 def test_release_docs_run_in_tag_pipelines_only() -> None:
@@ -158,17 +165,12 @@ def test_no_template_or_script_references_the_wiki_token() -> None:
     assert not (ROOT / "scripts" / "bash" / "npm-helpers" / "npm_push_doc.sh").exists()
 
 
-def _artifact_downloads(tmp_path: Path) -> List[str]:
-    return [line.split("/projects/42/")[1] for line in (tmp_path / "curl.log").read_text().splitlines()
-            if line.endswith("/artifacts")]
-
-
-def test_release_keeps_earlier_releases_and_lists_them(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["1.0.0", "1.1.0", "1.2.0"], [
-        _pipeline("1.0.0", _job({"1.0.0/index.html": "stale"})),
-        _pipeline("1.1.0", _job({"1.0.0/index.html": "docs of 1.0.0", "1.1.0/index.html": "docs of 1.1.0",
-                                 "versions.txt": "1.1.0\n1.0.0\n", "index.html": "old index"})),
-    ])
+def test_release_keeps_earlier_releases_lists_them_and_uploads_its_site(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["1.0.0", "1.1.0", "1.2.0"], packages={
+        "1.0.0": {"1.0.0/index.html": "stale"},
+        "1.1.0": {"1.0.0/index.html": "docs of 1.0.0", "1.1.0/index.html": "docs of 1.1.0",
+                  "versions.txt": "1.1.0\n1.0.0\n", "index.html": "old index"},
+    })
     assert result.returncode == 0, result.stderr
     public = tmp_path / "repo" / "public"
     assert (public / "1.2.0" / "index.html").read_text() == "docs of 1.2.0"
@@ -178,89 +180,112 @@ def test_release_keeps_earlier_releases_and_lists_them(tmp_path: Path) -> None:
     index = (public / "index.html").read_text()
     assert index.index('href="1.2.0/"') < index.index('href="1.1.0/"') < index.index('href="1.0.0/"')
     assert (tmp_path / "repo" / "gen_doc.env").read_text().strip() == f"GEN_DOC_URL={PAGES_URL}/1.2.0/"
-    # the newest earlier tag with an artifact is the only one restored
-    assert _artifact_downloads(tmp_path) == ["jobs/2/artifacts"]
-    assert "Restored the releases published up to 1.1.0" in result.stdout
+    # only the newest earlier tag is read, and this release's whole site is stored for the next one
+    assert _requests(tmp_path) == ["GET packages/generic/release-docs/1.1.0/public.zip",
+                                   "PUT packages/generic/release-docs/1.2.0/public.zip"]
+    assert "Restored the releases published up to 1.1.0 (package)" in result.stdout
+    uploaded = _uploaded(tmp_path, "1.2.0")
+    assert uploaded["public/versions.txt"].splitlines() == ["1.2.0", "1.1.0", "1.0.0"]
+    assert uploaded["public/1.2.0/index.html"] == "docs of 1.2.0"
+    assert uploaded["public/1.0.0/index.html"] == "docs of 1.0.0"
+    assert uploaded["public/index.html"] == index
 
 
-def test_earlier_tag_whose_pipeline_failed_is_restored(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["1.28.10-rc0", "1.28.10-rc1"], [
-        _pipeline("1.28.10-rc0", _job(name="test_wax_wasm_signature_extension", status="failed"),
-                  _job({"1.28.10-rc0/index.html": "docs of rc0", "versions.txt": "1.28.10-rc0\n"}),
-                  status="failed"),
-    ])
+def test_package_of_a_tag_whose_pipeline_failed_is_restored(tmp_path: Path) -> None:
+    # the package was uploaded although another job failed the pipeline, so no artifact download works
+    result = _publish(tmp_path, ["1.28.10-rc2", "1.28.10-rc3"],
+                      packages={"1.28.10-rc2": {"1.28.10-rc2/index.html": "docs of rc2", "versions.txt": "1.28.10-rc2\n"}})
     assert result.returncode == 0, result.stderr
-    assert "Restored the releases published up to 1.28.10-rc0" in result.stdout
+    assert "Restored the releases published up to 1.28.10-rc2 (package)" in result.stdout
     public = tmp_path / "repo" / "public"
-    assert (public / "versions.txt").read_text().splitlines() == ["1.28.10-rc1", "1.28.10-rc0"]
-    assert (public / "1.28.10-rc0" / "index.html").read_text() == "docs of rc0"
+    assert (public / "versions.txt").read_text().splitlines() == ["1.28.10-rc3", "1.28.10-rc2"]
+    assert (public / "1.28.10-rc2" / "index.html").read_text() == "docs of rc2"
+    assert not any(" jobs/" in request or "pipelines" in request for request in _requests(tmp_path))
 
 
-def test_newest_successful_job_of_the_tag_is_restored(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["1.0.0", "1.1.0"], [
-        _pipeline("1.0.0", _job({"versions.txt": "1.0.0\n", "1.0.0/index.html": "older pipeline"})),
-        _pipeline("1.0.0", _job({"versions.txt": "1.0.0\n", "1.0.0/index.html": "newer pipeline"})),
-        _pipeline("1.0.0", _job({"versions.txt": "1.0.0\n", "1.0.0/index.html": "failed"}, status="failed"),
-                  status="failed"),
-    ])
+def test_tag_without_a_package_falls_back_to_its_artifact(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["1.0.0", "1.1.0"],
+                      artifacts={"1.0.0": {"1.0.0/index.html": "docs of 1.0.0", "versions.txt": "1.0.0\n"}})
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "repo" / "public" / "1.0.0" / "index.html").read_text() == "newer pipeline"
-    assert _artifact_downloads(tmp_path) == ["jobs/2/artifacts"]
-
-
-def test_job_on_a_later_page_of_the_pipeline_is_found(tmp_path: Path) -> None:
-    others = [_job(name=f"test_{number}") for number in range(150)]
-    result = _publish(tmp_path, ["1.0.0", "1.1.0"], [
-        _pipeline("1.0.0", _job({"versions.txt": "1.0.0\n", "1.0.0/index.html": "docs of 1.0.0"}), *others),
-    ])
-    assert result.returncode == 0, result.stderr
+    assert "Restored the releases published up to 1.0.0 (artifact)" in result.stdout
     assert (tmp_path / "repo" / "public" / "versions.txt").read_text().splitlines() == ["1.1.0", "1.0.0"]
-    assert "page=2" in (tmp_path / "curl.log").read_text()
+    assert _requests(tmp_path)[:2] == ["GET packages/generic/release-docs/1.0.0/public.zip",
+                                       "GET jobs/artifacts/1.0.0/download?job=release_docs"]
+    assert _uploaded(tmp_path, "1.1.0")["public/versions.txt"].splitlines() == ["1.1.0", "1.0.0"]
 
 
-def test_tags_without_the_job_are_skipped_and_first_release_starts_the_site(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["0.7.0", "0.8.0", "0.9.0", "1.0.0"], [
-        _pipeline("0.8.0", _job(name="build")),
-        _pipeline("0.9.0", _job({"versions.txt": "0.9.0\n"}, status="failed"), status="failed"),
-    ])
+def test_package_wins_over_an_older_artifact_of_the_same_tag(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["1.0.0", "1.1.0"],
+                      packages={"1.0.0": {"1.0.0/index.html": "package", "versions.txt": "1.0.0\n"}},
+                      artifacts={"1.0.0": {"1.0.0/index.html": "artifact", "versions.txt": "1.0.0\n"}})
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "repo" / "public" / "1.0.0" / "index.html").read_text() == "package"
+    assert "jobs/artifacts/1.0.0/download?job=release_docs" not in "\n".join(_requests(tmp_path))
+
+
+def test_tags_without_package_or_artifact_are_skipped_and_first_release_starts_the_site(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["0.8.0", "0.9.0", "1.0.0"])
     assert result.returncode == 0, result.stderr
     public = tmp_path / "repo" / "public"
     assert sorted(path.name for path in public.iterdir()) == ["1.0.0", "index.html", "versions.txt"]
     assert (public / "versions.txt").read_text().splitlines() == ["1.0.0"]
-    for tag in ("0.7.0", "0.8.0", "0.9.0"):
+    for tag in ("0.8.0", "0.9.0"):
         assert f"No release_docs artifact in tag {tag}" in result.stdout
-    assert _artifact_downloads(tmp_path) == []
+    assert _uploaded(tmp_path, "1.0.0")["public/versions.txt"] == "1.0.0\n"
 
 
-def test_job_without_an_artifact_is_skipped(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["1.0.0", "1.1.0", "1.2.0"], [
-        _pipeline("1.0.0", _job({"versions.txt": "1.0.0\n", "1.0.0/index.html": "docs of 1.0.0"})),
-        _pipeline("1.1.0", _job()),
-    ])
+def test_tag_that_is_no_package_version_uses_only_artifacts(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["1.0.0", "v1/2", "1.1.0"], artifacts={
+        "v1/2": {"v1/2/index.html": "docs of v1/2", "versions.txt": "v1/2\n"},
+    })
     assert result.returncode == 0, result.stderr
-    assert "No release_docs artifact in tag 1.1.0" in result.stdout
-    assert (tmp_path / "repo" / "public" / "versions.txt").read_text().splitlines() == ["1.2.0", "1.0.0"]
+    assert "Restored the releases published up to v1/2 (artifact)" in result.stdout
+    assert _requests(tmp_path)[0] == "GET jobs/artifacts/v1%2F2/download?job=release_docs"
 
 
-@pytest.mark.parametrize("path, status", [
-    ("pipelines", "500"),
-    ("pipelines/1000/jobs", "403"),
-    ("jobs/1/artifacts", "500"),
+def test_tag_that_is_no_package_version_is_published_without_a_package(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["release@2"])
+    assert result.returncode == 0, result.stderr
+    assert "WARNING: tag release@2 is not a valid generic package version" in result.stderr
+    assert not any(request.startswith("PUT ") for request in _requests(tmp_path))
+    assert (tmp_path / "repo" / "public" / "versions.txt").read_text() == "release@2\n"
+
+
+@pytest.mark.parametrize("path, status, source", [
+    ("packages/generic/release-docs/1.0.0/public.zip", "500", "release-docs package"),
+    ("packages/generic/release-docs/1.0.0/public.zip", "403", "release-docs package"),
+    ("jobs/artifacts/1.0.0/download", "500", "release_docs artifact"),
 ])
-def test_failed_restore_fails_instead_of_dropping_earlier_releases(tmp_path: Path, path: str, status: str) -> None:
-    result = _publish(tmp_path, ["1.0.0", "1.1.0"], [_pipeline("1.0.0", _job({"1.0.0/index.html": "x"}))],
-                      statuses={path: status})
+def test_failed_restore_fails_instead_of_dropping_earlier_releases(tmp_path: Path, path: str, status: str,
+                                                                   source: str) -> None:
+    result = _publish(tmp_path, ["1.0.0", "1.1.0"], statuses={path: status})
     assert result.returncode != 0
-    assert f"HTTP {status}" in result.stderr
-    assert "of tag 1.0.0" in result.stderr
+    assert f"Cannot fetch the {source} of tag 1.0.0 (HTTP {status})" in result.stderr
     assert not (tmp_path / "repo" / "public" / "1.1.0").exists()
+    assert not any(request.startswith("PUT ") for request in _requests(tmp_path))
+
+
+@pytest.mark.parametrize("status", ["403", "404", "500"])
+def test_failed_upload_fails_the_job(tmp_path: Path, status: str) -> None:
+    result = _publish(tmp_path, ["1.0.0"], statuses={"packages/generic/release-docs/1.0.0/public.zip": status})
+    assert result.returncode != 0
+    assert f"Cannot upload the site as package release-docs/1.0.0/public.zip (HTTP {status})" in result.stderr
+    assert not (tmp_path / "repo" / "gen_doc.env").exists()
+
+
+def test_plus_in_a_tag_is_encoded_in_the_package_version(tmp_path: Path) -> None:
+    result = _publish(tmp_path, ["1.0.0+a", "1.0.0+b"], packages={"1.0.0+a": {"versions.txt": "1.0.0+a\n"}})
+    assert result.returncode == 0, result.stderr
+    assert _requests(tmp_path) == ["GET packages/generic/release-docs/1.0.0%2Ba/public.zip",
+                                   "PUT packages/generic/release-docs/1.0.0%2Bb/public.zip"]
+    assert _uploaded(tmp_path, "1.0.0+b")["public/versions.txt"].splitlines() == ["1.0.0+b", "1.0.0+a"]
 
 
 def test_rerun_of_a_tag_replaces_its_docs_and_lists_it_once(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["1.0.0", "1.1.0"], [
-        _pipeline("1.0.0", _job({"1.0.0/index.html": "docs of 1.0.0", "1.1.0/index.html": "old", "1.1.0/gone.html": "old",
-                                 "versions.txt": "1.1.0\n1.0.0\n"})),
-    ])
+    result = _publish(tmp_path, ["1.0.0", "1.1.0"], packages={
+        "1.0.0": {"1.0.0/index.html": "docs of 1.0.0", "1.1.0/index.html": "old", "1.1.0/gone.html": "old",
+                  "versions.txt": "1.1.0\n1.0.0\n"},
+    })
     assert result.returncode == 0, result.stderr
     public = tmp_path / "repo" / "public"
     assert not (public / "1.1.0" / "gone.html").exists()
@@ -268,7 +293,7 @@ def test_rerun_of_a_tag_replaces_its_docs_and_lists_it_once(tmp_path: Path) -> N
 
 
 def test_tag_names_are_escaped_in_the_index(tmp_path: Path) -> None:
-    result = _publish(tmp_path, ["v1&<b>"], [])
+    result = _publish(tmp_path, ["v1&<b>"])
     assert result.returncode == 0, result.stderr
     index = (tmp_path / "repo" / "public" / "index.html").read_text()
     assert "<b>" not in index
