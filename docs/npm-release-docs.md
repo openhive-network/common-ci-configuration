@@ -57,15 +57,24 @@ gitlab.syncad.com runs GitLab 19.4 Community Edition (`/api/v4/metadata`:
 Premium feature there, so each deployment replaces the whole site. The template
 therefore rebuilds the site on top of the previous one:
 
-1. It goes through the project's other tags, most recently created first, and
-   downloads the `public` artifact of the job with its own name
-   (`GET /projects/:id/jobs/artifacts/<tag>/download?job=<name>`, `CI_JOB_TOKEN`).
+1. It goes through the project's other tags, most recently created first. For
+   each it lists the tag's pipelines, newest first
+   (`GET /projects/:id/pipelines?ref=<tag>`), and their successful jobs
+   (`GET /projects/:id/pipelines/:pipeline_id/jobs?scope[]=success`), and
+   downloads the `public` artifact of the newest successful job with its own
+   name (`GET /projects/:id/jobs/:job_id/artifacts`), all with `CI_JOB_TOKEN`.
+   The status of that job's pipeline does not matter: a release whose pipeline
+   failed in another job still counts. (`jobs/artifacts/<tag>/download?job=<name>`
+   is not used, because it reads only the tag's latest *successful* pipeline.)
    This works for private Pages sites too, unlike reading the live site.
-2. The first tag that has the artifact supplies the site so far; tags answering
-   404 (released before the project adopted the template) are skipped. With
-   none, the release starts the site.
+2. The first tag that has the artifact supplies the site so far. Tags with no
+   successful job of that name (released before the project adopted the
+   template), or whose job kept no artifact (404), are skipped. With none, the
+   release starts the site.
 3. Any other answer fails the job: it never publishes a site that drops
-   earlier releases. Retry it once the API answers.
+   earlier releases. Retry it once the API answers. This includes a 401 or
+   403 from the pipeline or job list, should the instance stop letting
+   `CI_JOB_TOKEN` read them.
 4. It adds `public/<tag>/` (replacing it when a tag's pipeline is rerun) and
    rewrites the index.
 
