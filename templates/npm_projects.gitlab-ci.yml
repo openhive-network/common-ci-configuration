@@ -462,8 +462,13 @@ variables:
 # (pages.path_prefix), so a deployment replaces the whole site. To keep earlier
 # releases the job starts from the site the previous release published: the
 # `public` artifact of this job in the most recently created earlier tag that has
-# one (CI_JOB_TOKEN; tags that never ran this job answer 404 and are skipped). Any
-# other answer fails the job rather than publish a site without earlier releases.
+# one. For each earlier tag it lists the tag's pipelines (newest first) and their
+# successful jobs, and downloads the artifact of the newest successful job with
+# its own name, whatever the status of that job's pipeline (CI_JOB_TOKEN).
+# jobs/artifacts/<ref>/download is not used: it reads only the ref's latest
+# successful pipeline. A tag with no such job, or whose job kept no artifact
+# (404), is skipped. Any other answer fails the job rather than publish a site
+# without earlier releases.
 # The job therefore needs the same name in every release, and its artifact never
 # expires. public/index.html lists the releases (public/versions.txt, newest first).
 # The Pages site belongs to the whole project: a project already publishing other
@@ -485,29 +490,68 @@ variables:
 
   script:
     - test -f "${RELEASE_DOCS_DIR}/index.html" || { echo "No generated HTML documentation (index.html) in ${RELEASE_DOCS_DIR}" >&2; exit 1; }
-    - rm -rf public previous-pages previous-pages.zip
+    - rm -rf public previous-pages previous-pages.zip pipelines.json jobs.json
     - mkdir -p public
     - |
+      gitlab_get() {
+        curl --silent --show-error --location --output "$2" --write-out '%{http_code}' \
+          --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/$1"
+      }
+      restore_failed() {
+        echo "Cannot $1 of tag ${previous_tag} (HTTP $2): not publishing a site without the earlier releases" >&2
+        exit 1
+      }
+      # ids of the items of the JSON array in file $1 (only those named $2 when given), highest first
+      json_ids() {
+        python3 -c 'import json, sys; items = json.load(open(sys.argv[1], encoding="utf-8")); print(" ".join(str(i["id"]) for i in sorted(items, key=lambda i: i["id"], reverse=True) if sys.argv[2:] in ([], [i.get("name")])))' "$@"
+      }
+      # sets job_id to the newest successful ${CI_JOB_NAME} job in the pipelines of tag $1, or to ""
+      find_release_job() {
+        job_id=""
+        encoded_ref="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")"
+        pipeline_page=1
+        while :; do
+          http_status="$(gitlab_get "pipelines?ref=${encoded_ref}&order_by=id&sort=desc&per_page=100&page=${pipeline_page}" pipelines.json)"
+          [ "${http_status}" = 200 ] || restore_failed "list the pipelines" "${http_status}"
+          pipeline_ids="$(json_ids pipelines.json)"
+          for pipeline_id in ${pipeline_ids}; do
+            job_page=1
+            while :; do
+              http_status="$(gitlab_get "pipelines/${pipeline_id}/jobs?scope%5B%5D=success&per_page=100&page=${job_page}" jobs.json)"
+              [ "${http_status}" = 200 ] || restore_failed "list the jobs of pipeline ${pipeline_id}" "${http_status}"
+              job_ids="$(json_ids jobs.json "${CI_JOB_NAME}")"
+              if [ -n "${job_ids}" ]; then
+                job_id="${job_ids%% *}"
+                return 0
+              fi
+              [ "$(json_ids jobs.json | wc -w)" -eq 100 ] || break
+              job_page=$((job_page + 1))
+            done
+          done
+          [ "$(echo "${pipeline_ids}" | wc -w)" -eq 100 ] || return 0
+          pipeline_page=$((pipeline_page + 1))
+        done
+      }
       for previous_tag in $(git tag --sort=-creatordate); do
         [ "${previous_tag}" != "${CI_COMMIT_TAG}" ] || continue
-        encoded_ref="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${previous_tag}")"
-        encoded_job="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${CI_JOB_NAME}")"
-        http_status="$(curl --silent --show-error --location --output previous-pages.zip --write-out '%{http_code}' \
-          --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/artifacts/${encoded_ref}/download?job=${encoded_job}")"
+        find_release_job "${previous_tag}"
+        if [ -z "${job_id}" ]; then
+          echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag}"
+          continue
+        fi
+        http_status="$(gitlab_get "jobs/${job_id}/artifacts" previous-pages.zip)"
         case "${http_status}" in
           200)
             python3 -m zipfile -e previous-pages.zip previous-pages
             cp -a previous-pages/public/. public/
-            echo "Restored the releases published up to ${previous_tag}"
+            echo "Restored the releases published up to ${previous_tag} (job ${job_id})"
             break
             ;;
           404)
-            echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag}"
+            echo "No ${CI_JOB_NAME} artifact in tag ${previous_tag} (job ${job_id} kept none)"
             ;;
           *)
-            echo "Cannot fetch the ${CI_JOB_NAME} artifact of tag ${previous_tag} (HTTP ${http_status}): not publishing a site without the earlier releases" >&2
-            exit 1
+            restore_failed "fetch the ${CI_JOB_NAME} artifact of job ${job_id}" "${http_status}"
             ;;
         esac
       done
