@@ -1,6 +1,6 @@
 {
   "name": "Hive NodeJS & Typescript",
-  "image": "registry.gitlab.syncad.com/hive/common-ci-configuration/emsdk:5.0.2-19@sha256:cd565f48f5114965a116701f6e1b860ded3d3a0b89668e3f241c2c4faf7aef75",
+  "image": "registry.gitlab.syncad.com/hive/common-ci-configuration/emsdk:5.0.2-20@sha256:5cae86eb82088c57033870e26ea33eea35e22d3be5afdec3e7e13379787db1d4",
   "containerUser": "emscripten",
   //"runArgs": ["--network=host"],
   "containerEnv": {
