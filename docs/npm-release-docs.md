@@ -44,9 +44,9 @@ release_docs:
   lists every published release, newest first (`index.html`, from
   `versions.txt`). The job's `gen_doc.env` dotenv exports `GEN_DOC_URL`, the
   release's URL, to later jobs.
-- **Identity:** the job deploys with `pages: true` and downloads with
-  `CI_JOB_TOKEN`; it needs no CI variable. Pages must be enabled in the
-  project's settings.
+- **Identity:** the job deploys with `pages: true`, and downloads and uploads
+  with `CI_JOB_TOKEN`; it needs no CI variable. Pages and the package registry
+  must be enabled in the project's settings.
 - **Runner trust:** it extends `.job-defaults`, so its tags include
   `$RUNNER_TRUST` (`docs/runner-trust.md`).
 
@@ -57,31 +57,43 @@ gitlab.syncad.com runs GitLab 19.4 Community Edition (`/api/v4/metadata`:
 Premium feature there, so each deployment replaces the whole site. The template
 therefore rebuilds the site on top of the previous one:
 
-1. It goes through the project's other tags, most recently created first. For
-   each it lists the tag's pipelines, newest first
-   (`GET /projects/:id/pipelines?ref=<tag>`), and their successful jobs
-   (`GET /projects/:id/pipelines/:pipeline_id/jobs?scope[]=success`), and
-   downloads the `public` artifact of the newest successful job with its own
-   name (`GET /projects/:id/jobs/:job_id/artifacts`), all with `CI_JOB_TOKEN`.
-   The status of that job's pipeline does not matter: a release whose pipeline
-   failed in another job still counts. (`jobs/artifacts/<tag>/download?job=<name>`
-   is not used, because it reads only the tag's latest *successful* pipeline.)
-   This works for private Pages sites too, unlike reading the live site.
-2. The first tag that has the artifact supplies the site so far. Tags with no
-   successful job of that name (released before the project adopted the
-   template), or whose job kept no artifact (404), are skipped. With none, the
-   release starts the site.
+1. It goes through the project's other tags, most recently created first, and
+   downloads the site each one stored in the project's **generic package
+   registry**: package `release-docs`, version `<tag>`, file `public.zip`
+   (`GET /projects/:id/packages/generic/release-docs/<tag>/public.zip`, with
+   `CI_JOB_TOKEN`). A package is read by name and version, so a release whose
+   pipeline failed in another job still counts. This works for private Pages
+   sites too, unlike reading the live site.
+2. A tag without a package (published before the template stored packages)
+   falls back to the `public` artifact of this job in the tag's latest
+   successful pipeline (`GET /projects/:id/jobs/artifacts/<tag>/download?job=<name>`).
+   A tag with neither (404 at both) is skipped. The first tag that has one
+   supplies the site so far (the log names its source: `(package)` or
+   `(artifact)`); with none, the release starts the site.
+   `CI_JOB_TOKEN` cannot list a project's pipelines or jobs, so nothing else is
+   searched: a tag with no package whose pipeline failed is lost to later sites.
 3. Any other answer fails the job: it never publishes a site that drops
-   earlier releases. Retry it once the API answers. This includes a 401 or
-   403 from the pipeline or job list, should the instance stop letting
-   `CI_JOB_TOKEN` read them.
-4. It adds `public/<tag>/` (replacing it when a tag's pipeline is rerun) and
-   rewrites the index.
+   earlier releases. Retry it once the API answers.
+4. It adds `public/<tag>/` (replacing it when a tag's pipeline is rerun),
+   rewrites the index, zips `public/` and uploads it as this release's package
+   (`PUT /projects/:id/packages/generic/release-docs/<tag>/public.zip`, with
+   `CI_JOB_TOKEN`). A non-2xx answer fails the job, before Pages deploys, so a
+   release is never published without the package the next release restores
+   from. **The package registry must be enabled** in the project (Settings >
+   General > Visibility, project features, permissions > Package registry);
+   when it is not, the upload is refused and every release's job fails.
+   A rerun uploads another `public.zip` to the same version; GitLab serves
+   the newest.
+5. Generic package versions must match `\A(\.?[\w+-]+\.?)+\z` (letters,
+   digits, `.`, `_`, `+`, `-`; wax and beekeeper tags such as `1.28.10-rc1`
+   are valid). A tag that does not is published without a package, with a
+   warning, and later releases restore it only from its artifact.
 
 So the job keeps the **same name in every release**, its artifact never expires
-(`expire_in: never`), and `resource_group: release-docs-pages` runs one site
+(`expire_in: never`; Pages deploys from it, and it is the fallback for tags
+without a package), and `resource_group: release-docs-pages` runs one site
 update at a time. A release whose job did not publish is missing from later
-sites; rerun its pipeline's job and then the newest release's job to restore it.
+sites; rerun its job and then the newest release's job to restore it.
 
 The Pages site belongs to the whole project. A project that already publishes
 other content on Pages (wax deploys its Python docs there) has to combine both
