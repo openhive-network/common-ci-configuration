@@ -222,7 +222,7 @@ def test_hive_catalog_pins_stable_builds_of_the_current_line() -> None:
     hive = _str_catalogs()["hiveio-toolset"]
     wax = hive["@hiveio/wax"]
 
-    assert re.fullmatch(r"1\.28\.8-stable\.\d{12}", wax), wax
+    assert re.fullmatch(r"1\.28\.10-rc\d+-stable\.\d{12}", wax), wax
     assert {hive[p] for p in hive if p.startswith("@hiveio/wax-signers-")} == {wax}
     assert all(re.search(r"-stable\.\d{12}$", version) for version in hive.values()), hive
 
