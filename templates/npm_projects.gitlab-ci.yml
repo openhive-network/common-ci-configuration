@@ -385,7 +385,7 @@ variables:
         VERSION="$(jq -r '.version' package.json)"
         PACKAGE_DIST_TAG="$(jq -r '.publishConfig.tag // empty' package.json)"
         PACKAGE_DIST_TAG="${PACKAGE_DIST_TAG:-${BUILT_PACKAGE_DIST_TAG:-latest}}"
-        echo "Package ${NAME}@${VERSION} (dist-tag: ${PACKAGE_DIST_TAG}), pnpm-pack sha512 (not the staged tarball; npm re-packs - compare contents): $(sha512sum "${TARBALL}" | cut -d' ' -f1)"
+        echo "Package ${NAME}@${VERSION} (dist-tag: ${PACKAGE_DIST_TAG}), tarball $(basename "${TARBALL}") sha1 $(sha1sum "${TARBALL}" | cut -d' ' -f1) sha512 $(sha512sum "${TARBALL}" | cut -d' ' -f1)"
 
         # Published versions are public metadata - query without the token so a token problem cannot hide them
         if [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "${NAME}@${VERSION}" version --registry "${NPMJS_REGISTRY}" 2>/dev/null || true)" = "${VERSION}" ]; then
@@ -405,8 +405,10 @@ variables:
         fi
 
         echo "Staging ${NAME}@${VERSION} with dist-tag ${PACKAGE_DIST_TAG}"
-        # The directory holds the exact packed content - lifecycle scripts already ran during `pnpm pack`
-        npm stage publish --access public --tag "${PACKAGE_DIST_TAG}" --registry "${NPMJS_REGISTRY}" --ignore-scripts
+        # The tarball itself is staged, never a re-pack of its content: npm sends a given .tgz byte for byte,
+        # so the staged version has the hashes of the artifact and a release tool can compare the two.
+        # Lifecycle scripts already ran during `pnpm pack`.
+        npm stage publish "${TARBALL}" --access public --tag "${PACKAGE_DIST_TAG}" --registry "${NPMJS_REGISTRY}" --ignore-scripts
         echo "Staged. A maintainer must now approve it with 2FA: npm stage list ${NAME}; npm stage approve <stage-id> --otp <code>"
         npm stage list "${NAME}" --registry "${NPMJS_REGISTRY}" || true
       done
