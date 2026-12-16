@@ -49,7 +49,10 @@ catalogs:
   # Hive libraries: rc1 -stable builds of the current release line (1.28.10),
   # published only in the hive group's GitLab registry (pnpm-config/.npmrc's @hiveio
   # line). Not the 2.0.x line npmjs tags `latest`, which is older. The signers are
-  # wax's build. Beekeeper is 1.28.9-rc0, the build the signers depend on exactly,
+  # wax's build. Beekeeper is the 1.28.10 release, the one exception from the -stable
+  # builds: the signers depend on exactly this version, so the signers wax publishes
+  # on npmjs must name a beekeeper npmjs has. It holds 1.28.9-rc0, the build the
+  # signers depended on before,
   # for its large-buffer encrypt/decrypt fix (beekeeper#48) and its per-session
   # unlock (beekeeper 903ca0bc), which hb-auth needs to check a password in a
   # second session without touching the one it signs with; `overrides:` below
@@ -69,7 +72,7 @@ catalogs:
     "@hiveio/wax-signers-metamask": 1.28.10-rc1-stable.261211184218
     "@hiveio/wax-signers-peakvault": 1.28.10-rc1-stable.261211184218
     "@hiveio/wax-signers-beekeeper": 1.28.10-rc1-stable.261211184218
-    "@hiveio/beekeeper": 1.28.9-rc0-stable.261107004332
+    "@hiveio/beekeeper": 1.28.10
     "@hiveio/workerbee": 1.28.4-rc1-stable.261029021233
     "@hiveio/hb-auth": 1.28.4-rc0-stable.261123185133
     "@hiveio/healthchecker-component": 2.0.3-stable.261120204600
