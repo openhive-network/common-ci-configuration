@@ -312,8 +312,10 @@ pnpm_catalog_resync:
     - when: manual
 
 # Publishes the Python packages of pypi-publish/packages.json to PyPI from the
-# artifacts of their projects' protected tag pipelines (scripts/python/pypi-publish.py,
-# docs/pypi-publishing.md). The job exists only in the pipeline of a protected tag
+# artifacts of their projects' protected tag pipelines (scripts/python/pypi-publish.py).
+# How to use it: pypi-publish/README.md
+# (https://gitlab.syncad.com/hive/common-ci-configuration/-/blob/develop/pypi-publish/README.md);
+# reference: docs/pypi-publishing.md. The job exists only in the pipeline of a protected tag
 # of this project, which is the release, and it is manual: GitLab lets only those
 # who may create that tag run it. Its one input is the CI/CD variable
 # PUBLISH_PYPI_TOKEN, given when the job is run; without it the job is a trial run

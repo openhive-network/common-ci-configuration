@@ -1,0 +1,95 @@
+# pypi-publish: publishing the Python packages to PyPI
+
+The manual job `publish_pypi` uploads the Python packages listed in
+[packages.json](packages.json) to pypi.org. It takes the files from the artifacts
+of the protected tag pipelines of the packages' projects and compares every
+uploaded file's sha256 with what PyPI serves afterwards.
+
+This page says how to use it. The reference, with every check, every error
+message and the settings the job needs, is
+[docs/pypi-publishing.md](../docs/pypi-publishing.md).
+
+## What is in this directory
+
+- `packages.json`: the packages, in publication order. For each: `name`, the
+  GitLab `project` that builds it, the `jobs` whose artifacts hold its files, and
+  `artifactPath`, the directory of those files in the artifacts.
+- `requirements.txt`: the pinned `uv` the job uploads with.
+
+The script is [scripts/python/pypi-publish.py](../scripts/python/pypi-publish.py);
+the job is `publish_pypi` in [.gitlab-ci.yml](../.gitlab-ci.yml).
+
+## How a release is expressed
+
+A release `X` (for example `1.28.10`) is a set of tags:
+
+- this repository: the protected tag `X`. The job exists only in that tag's
+  pipeline;
+- a project that follows the release numbering: the protected tag `X` on the
+  commit its package was built from;
+- a project with its own numbering (wax: `2.1.0`): its own protected version tag,
+  plus the protected tag `ccc-alias-X` on the same commit. The alias only points;
+  the files come from the pipeline of the version tag.
+
+A project with neither `X` nor `ccc-alias-X` fails the run. To leave a package
+out of a release, remove it from `packages.json` before tagging this repository.
+
+## Publishing a release
+
+1. Tag the projects. For a project with its own numbering add the alias as a
+   lightweight tag on the commit of its version tag, without starting a pipeline:
+
+   ```bash
+   git fetch --tags origin
+   git tag ccc-alias-1.28.10 "2.1.0^{commit}"
+   git push -o ci.skip origin ccc-alias-1.28.10
+   ```
+
+2. Wait until the tag pipelines of the projects have built the wheels.
+3. Tag this repository: protected tag `X` on a commit of `develop`.
+4. Trial run: in the tag's pipeline run `publish_pypi` with no variable. Nothing
+   is uploaded. Read the plan it prints: for every package the tag it found, the
+   pipeline and jobs, the files with their sha256, and whether each file would be
+   uploaded or is already on PyPI. If a check fails, the job fails and says what
+   is missing; fix that and run it again.
+5. Create a PyPI API token for this publication only. It must cover every
+   package of the plan.
+6. Publish: on the page of the finished trial job select *Retry job with
+   modified values*, add the variable `PUBLISH_PYPI_TOKEN` with the token as its
+   value, and run the job. It repeats every check, then uploads in the order of
+   `packages.json` and reads every file's sha256 back from PyPI.
+7. Revoke the token on pypi.org as soon as the job has finished. GitLab keeps
+   the value with the job, unmasked.
+
+`PUBLISH_PYPI_TOKEN` is the only input. Without it the job is a trial run; with
+it the job publishes. There is no other mode and no switch to skip a package or
+a check.
+
+## What the job refuses to do
+
+Every check of every package runs before the first upload; one failure uploads
+nothing. The job stops when:
+
+- a project has neither tag `X` nor `ccc-alias-X`, or the tag is not protected;
+- the commit of an alias carries no other protected tag, or more than one;
+- a listed job is missing from the version tag's pipeline, did not succeed, or
+  its artifacts have expired;
+- a file's version differs from the version tag;
+- PyPI already has a file of that name with another sha256.
+
+A file PyPI already has with the same sha256 is skipped, so a publication that
+stopped half way is completed by running the job again.
+
+## Before the first use
+
+The job needs settings that are not part of this repository's code: protection
+of the release tags here and of `ccc-alias-*` in the projects, access of this
+project's job token to the projects' pipelines and artifacts, and a workflow rule
+in the projects so that an alias starts no pipeline. They are listed under
+"Required settings" in [docs/pypi-publishing.md](../docs/pypi-publishing.md),
+with the security notes.
+
+## Adding or removing a package
+
+Change `packages.json` in a merge request to `develop` before the release is
+tagged. The tagged commit fixes the list for that release.
