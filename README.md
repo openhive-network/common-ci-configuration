@@ -8,7 +8,7 @@ This project contains the common CI templates and scripts for Hive and Hive-rela
 - scripts/bash - Bash scripts
 - scripts/bash/emscripten - source for emsdk image
 - scripts/python - Python scripts
-- pypi-publish - the Python packages the `publish_pypi` job publishes to PyPI, and the pinned `uv` it uploads with
+- pypi-publish - the Python packages the `publish_pypi` job publishes to PyPI, the pinned `uv` it uploads with, and [how to use the job](pypi-publish/README.md)
 - templates - GitLab CI templates
 
 ## Job templates
