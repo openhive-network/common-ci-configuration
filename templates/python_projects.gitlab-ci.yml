@@ -1,5 +1,17 @@
 include:
   - local: templates/base.gitlab-ci.yml
+  # artifacts:expire_in of .build_wheel_template. GitLab accepts no variable in
+  # expire_in ("should be a duration") and rules: cannot set artifacts, so the
+  # value comes from one of two files, chosen by the ref: wheels built on a
+  # protected tag are a release, which the PyPI publisher takes from these
+  # artifacts (docs/pypi-publishing.md), and are kept for a month; every other ref
+  # keeps one week. A job that sets its own artifacts:expire_in overrides both.
+  - local: templates/python_wheel_artifacts_release.gitlab-ci.yml
+    rules:
+      - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+  - local: templates/python_wheel_artifacts_default.gitlab-ci.yml
+    rules:
+      - if: $CI_COMMIT_TAG == null || $CI_COMMIT_REF_PROTECTED != "true"
 
 
 variables:
@@ -299,7 +311,7 @@ variables:
     - echo "WHEEL_BUILD_VERSION is ${WHEEL_BUILD_VERSION}"
     - echo "WHEEL_BUILD_VERSION=${WHEEL_BUILD_VERSION}" > build_wheel.env
   artifacts:
-    expire_in: 1 week
+    # expire_in: see include: at the top of this file
     paths:
       - "${DIST_DIR}"
       - build_wheel.env
