@@ -1,0 +1,40 @@
+{
+  "packages": [
+    {
+      "name": "hiveio-api-client-runtime",
+      "project": "hive/wax-spec-generator",
+      "jobs": ["build_runtime_wheel"],
+      "artifactPath": "python-api-client/dist"
+    },
+    {
+      "name": "hiveio-api",
+      "project": "hive/hive",
+      "jobs": ["hiveio_api_package"],
+      "artifactPath": "libraries/plugins/apis/api_generation/python_api_package/dist"
+    },
+    {
+      "name": "hiveio-beekeepy",
+      "project": "hive/beekeeper",
+      "jobs": ["build_beekeepy_wheel"],
+      "artifactPath": "python/dist"
+    },
+    {
+      "name": "hiveio-wax",
+      "project": "hive/wax",
+      "jobs": ["build_wheel: [3.12]", "build_wheel: [3.14]"],
+      "artifactPath": "python/wax/dist"
+    },
+    {
+      "name": "hiveio-test-tools",
+      "project": "hive/wax",
+      "jobs": ["build_test_tools_wheel"],
+      "artifactPath": "python/test_tools/dist"
+    },
+    {
+      "name": "hiveio-clive",
+      "project": "hive/clive",
+      "jobs": ["build_wheel"],
+      "artifactPath": "dist"
+    }
+  ]
+}

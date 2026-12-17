@@ -8,6 +8,7 @@ This project contains the common CI templates and scripts for Hive and Hive-rela
 - scripts/bash - Bash scripts
 - scripts/bash/emscripten - source for emsdk image
 - scripts/python - Python scripts
+- pypi-publish - the Python packages the `publish_pypi` job publishes to PyPI, and the pinned `uv` it uploads with
 - templates - GitLab CI templates
 
 ## Job templates
@@ -118,6 +119,10 @@ A Dockerfile without the ARG ignores it. For a deliberate exception set `NODE_VE
 **Bumping a tool.** Change its variable in `docker-bake.hcl` and merge to `develop`. The develop pipeline rebuilds the images that use it (python-test-tools, node-test-tools, docker-builder, emsdk, ...) and moves the `:develop` tag, so every repo picks up the new version on its next pipeline. Fix only the repos the new version actually breaks.
 
 **Staying in step with aidev.** The versions follow aidev's toolchain definition, which aidev publishes at https://gitlab.syncad.com/hive/aidev-toolchain/-/raw/main/toolchain.yaml (aidev never reads this repository). `tests/test_aidev_toolchain_drift.py`, run by the `test_repository` job on every branch pipeline, fetches that copy anonymously (`AIDEV_TOOLCHAIN_URL` overrides the URL) and fails listing every tool, and the Python/Ubuntu platform, where `docker-bake.hcl` differs; it skips when the copy can't be fetched or parsed. Its `TOOLS` table maps aidev entries to bake variables, and a deliberate difference goes in its `EXCEPTIONS` with the reason. On drift, bump whichever side is behind.
+
+## Publishing Python packages to PyPI
+
+A release `X` is a protected tag `X` of this repository. Its pipeline has the manual job `publish_pypi`, which uploads the Python packages listed in [pypi-publish/packages.json](pypi-publish/packages.json) to PyPI, from the artifacts of their projects' protected tag pipelines: each project carries the protected tag `X`, or a protected `ccc-alias-X` on the commit of its own version tag. Run without a variable it is a trial run that checks everything and prints the plan; run with `PUBLISH_PYPI_TOKEN` (a one-time PyPI token) it publishes. The flow, the checks, the messages, the security notes and the settings this repository and the source projects need: [docs/pypi-publishing.md](docs/pypi-publishing.md).
 
 ## Pipeline Skip Variables
 
