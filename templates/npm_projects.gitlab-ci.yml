@@ -66,7 +66,9 @@ variables:
           echo "No pnpm-lock.yaml in ${pnpm_workspace_root} after the unfrozen install (pnpm-workspace.yaml searched from ${PWD} up to /)" >&2
           exit 1
         fi
-        cp "${pnpm_workspace_root}/pnpm-lock.yaml" "${CI_PROJECT_DIR}/pnpm-lock.catalog-refreshed.yaml" || exit $?
+        # An earlier job's refreshed lockfile may already be there as a downloaded artifact, which the job's user
+        # cannot write to; --remove-destination replaces it instead of opening it for writing
+        cp --remove-destination "${pnpm_workspace_root}/pnpm-lock.yaml" "${CI_PROJECT_DIR}/pnpm-lock.catalog-refreshed.yaml" || exit $?
         echo "Refreshed lockfile kept as the pnpm-lock.catalog-refreshed.yaml artifact"
       fi
 

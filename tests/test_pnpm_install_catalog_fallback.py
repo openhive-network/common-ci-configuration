@@ -155,6 +155,24 @@ def test_catalog_mismatch_falls_back_to_unfrozen_install(tmp_path: Path, shell_o
 
 
 @SHELL_OPTS
+def test_catalog_mismatch_replaces_the_refreshed_lockfile_of_an_earlier_job(tmp_path: Path, shell_opts: str) -> None:
+    """A job that needs an earlier job downloads that job's refreshed lockfile, which its user cannot write to."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes to a read-only file")
+    project = tmp_path / "project"
+    project.mkdir()
+    earlier = project / REFRESHED_LOCKFILE
+    earlier.write_text("refreshed by an earlier job\n")
+    earlier.chmod(0o444)
+
+    proc = _run_install(tmp_path, "mismatch", shell_opts)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Permission denied" not in proc.stderr
+    assert earlier.read_text() == "refreshed\n"
+
+
+@SHELL_OPTS
 def test_outdated_lockfile_still_fails(tmp_path: Path, shell_opts: str) -> None:
     proc = _run_install(tmp_path, "outdated", shell_opts)
     assert proc.returncode == 1
