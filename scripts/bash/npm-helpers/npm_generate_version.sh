@@ -45,9 +45,14 @@ SHORT_HASH=$(git rev-parse --short HEAD)
 GIT_COMMIT_TIME=$(TZ=UTC0 git show --quiet --date='format-local:%Y%m%d%H%M%S' --format="%cd")
 TAG_TIME=${GIT_COMMIT_TIME:2}
 if [ "${STRICT_SEMVER}" == "true" ]; then
-  _TAG=$(git for-each-ref --sort=-creatordate --format '%(refname:lstrip=2)' refs/tags | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-.+)?' | head -1)
+  _TAG_FILTER=(grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-.+)?')
 else
-  _TAG=$(git for-each-ref --sort=-creatordate --format '%(refname:lstrip=2)' refs/tags | head -1)
+  _TAG_FILTER=(cat)
+fi
+# a tag pipeline builds its own tag; the newest tag of the repository may be a different one
+_TAG=$(printf '%s\n' "${COMMIT_TAG}" | "${_TAG_FILTER[@]}" | head -1)
+if [ -z "${_TAG}" ]; then
+  _TAG=$(git for-each-ref --sort=-creatordate --format '%(refname:lstrip=2)' refs/tags | "${_TAG_FILTER[@]}" | head -1)
 fi
 
 echo "Read project original git tag: ${_TAG} (#${SHORT_HASH})"
