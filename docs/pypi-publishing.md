@@ -288,9 +288,34 @@ permissions or the fine-grained ones **Jobs: Read** and **Pipelines: Read**. And
 the person who runs the job must be a member of each project with at least the
 Reporter role, because the pipelines are not public.
 
-**Artifact lifetime.** The files must still exist when the job runs, and the
-wheel build jobs keep their artifacts for one week. *Keep* on a job's page stops
-its artifacts from expiring.
+**Artifact lifetime.** The files must still exist when the job runs.
+`.build_wheel_template` (`templates/python_projects.gitlab-ci.yml`) keeps its
+artifacts for **one month on a protected tag** and one week on every other ref.
+The month covers the time between tagging the first project and publishing with
+as much again to spare: in the December 2026 round the first project was tagged
+two weeks before the publication, and by then the one-week artifacts of three of
+the six listed jobs were gone.
+
+GitLab accepts no variable in `artifacts:expire_in` ("should be a duration") and
+`rules:` cannot set `artifacts`, so the template includes one of two small files
+by `include:rules`: `python_wheel_artifacts_release.gitlab-ci.yml` on
+`$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"`, otherwise
+`python_wheel_artifacts_default.gitlab-ci.yml`. Protected branches keep one
+week: the publisher never reads a branch pipeline.
+
+This reaches a job only if it extends `.build_wheel_template`, does not set
+`artifacts:expire_in` itself, and runs in a pipeline created after its project
+picked up the template. Today:
+
+| Job | Lifetime on a protected tag |
+|---|---|
+| hive/wax-spec-generator `build_runtime_wheel`, hive/clive `build_wheel` | one month (they include this repository's templates from `develop`) |
+| hive/beekeeper `build_beekeepy_wheel` | one month once beekeeper moves the commit it pins this repository at |
+| hive/hive `hiveio_api_package` | one week: `.hiveio_api_package_template` sets `expire_in: 1 week`; remove that line |
+| hive/wax `build_wheel`, `build_test_tools_wheel` | one week: both set `expire_in: 1 week`, and wax pins this repository by commit; remove the lines and move the pin |
+
+For a tag that is already built, *Keep* on the job's page stops its artifacts
+from expiring.
 
 ## Security notes
 

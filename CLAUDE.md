@@ -65,7 +65,7 @@ Templates are in `templates/` and are included by downstream projects:
 | `docker_image_jobs.gitlab-ci.yml` | Docker image building/cleanup |
 | `npm_projects.gitlab-ci.yml` | npm/pnpm package builds; `.npm_release_docs_pages_template` publishes release docs to GitLab Pages (tag pipelines only; `.npm_push_doc_template` is a deprecated artifact-only alias, `docs/npm-release-docs.md`) |
 | `test_jobs.gitlab-ci.yml` | pytest, jmeter test runners |
-| `python_projects.gitlab-ci.yml` | Python linting/testing |
+| `python_projects.gitlab-ci.yml` | Python linting/testing, wheel builds (`.build_wheel_template` keeps artifacts one month on protected tags, one week elsewhere, via the two `python_wheel_artifacts_*` files) |
 | `haf_app_testing.gitlab-ci.yml` | HAF app change detection, DinD testing, Tavern |
 | `source_change_detection.gitlab-ci.yml` | Source change detection, skip rules, upstream image lookup |
 | `hived_image.gitlab-ci.yml` | Upstream hived image lookup (`.find_mainnet_hived_image_template`, `.find_testnet_hived_image_template`) |
