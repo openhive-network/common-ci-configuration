@@ -219,7 +219,8 @@ variables:
         fi
       else
         echo "Cache miss for HAF commit $CACHE_KEY - performing replay"
-        mkdir "${DATA_CACHE_DIR}/datadir" -pv
+        # datadir is left to build_data.sh: the job holding the replay claim deletes and re-creates it
+        mkdir -pv "${DATA_CACHE_DIR}"
 
         # Find run_hived_img.sh - check common locations
         RUN_SCRIPT=""
@@ -256,7 +257,8 @@ variables:
 
         # Run replay using build_data.sh from common-ci-configuration
         # Run in subshell to prevent exit from terminating the script block
-        (flock "${DATA_CACHE_DIR}/datadir" "$BUILD_DATA_SCRIPT" "$HAF_IMAGE_NAME" \
+        # build_data.sh serializes replays itself (replay_running, taken under its claim guard)
+        ("$BUILD_DATA_SCRIPT" "$HAF_IMAGE_NAME" \
           --data-cache="${DATA_CACHE_DIR}" \
           --block-log-source-dir="$BLOCK_LOG_SOURCE_DIR" \
           --config-ini-source="$CONFIG_INI_SOURCE" \
@@ -470,7 +472,8 @@ variables:
         fi
       else
         echo "Cache miss for HIVE commit $CACHE_KEY - performing replay"
-        mkdir "${DATA_CACHE_DIR}/datadir" -pv
+        # datadir is left to build_data.sh: the job holding the replay claim deletes and re-creates it
+        mkdir -pv "${DATA_CACHE_DIR}"
 
         # Fetch run_hived_img.sh from hive repo
         HIVE_RAW_URL="https://gitlab.syncad.com/hive/hive/-/raw/${HIVE_SCRIPTS_REF}/scripts"
@@ -487,7 +490,8 @@ variables:
         echo "Using fetched run_hived_img.sh from: $RUN_SCRIPT"
 
         # Run replay using build_data.sh from common-ci-configuration
-        (flock "${DATA_CACHE_DIR}/datadir" "$BUILD_DATA_SCRIPT" "$HIVED_IMAGE_NAME" \
+        # build_data.sh serializes replays itself (replay_running, taken under its claim guard)
+        ("$BUILD_DATA_SCRIPT" "$HIVED_IMAGE_NAME" \
           --data-cache="${DATA_CACHE_DIR}" \
           --block-log-source-dir="$BLOCK_LOG_SOURCE_DIR" \
           --config-ini-source="$CONFIG_INI_SOURCE" \
