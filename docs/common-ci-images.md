@@ -167,7 +167,9 @@ WebAssembly build environment with Emscripten toolchain and pre-compiled depende
 - Pre-compiled WASM libraries: Boost, OpenSSL, secp256k1
 - Build tools: ninja, autoconf, libtool, protobuf, sccache (`SCCACHE_VERSION`)
 
-**Current version:** `5.0.2-20` (pins and records its preinstalled browser
+**Current version:** `5.0.2-21` (`npm_generate_version.sh` takes the
+version of a tag pipeline from the tag being built, `COMMIT_TAG`, instead of
+the newest tag in the repository; `5.0.2-20` pins and records its preinstalled browser
 extensions, Hive Keychain 4.1.7 and MetaMask 13.59.0.0, the versions
 `5.0.2-19` carries, see "Browser extensions"; `5.0.2-19`: `npm_set_doc_url.sh` writes the GitLab Pages
 URL of the release docs into READMEs instead of a wiki URL, and
@@ -204,6 +206,7 @@ versions (`docker run --rm <image> cat
 
 | emsdk tag | Hive Keychain | MetaMask |
 |-----------|---------------|----------|
+| `5.0.2-21` | 4.1.7 | 13.59.0.0 |
 | `5.0.2-20` | 4.1.7 | 13.59.0.0 |
 | `5.0.2-19` (unpinned) | 4.1.7 | 13.59.0.0 |
 | `5.0.2-18` (unpinned) | 4.1.5 | not recorded |
