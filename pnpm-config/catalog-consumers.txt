@@ -23,7 +23,6 @@ hive/block_explorer_ui npm-common-config symlink
 hive/hb-auth common-ci-configuration symlink
 hive/imagehoster npm-common-config symlink
 hive/metamask-snap npm-common-config symlink
-hive/transaction-inspector npm-common-config symlink
 hive/tx-inspector common-ci-configuration symlink
 hive/velocity-bridge-ui npm-common-config symlink
 hive/velocity-chain-schemas npm-common-config symlink
