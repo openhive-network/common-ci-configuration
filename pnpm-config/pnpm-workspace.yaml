@@ -46,36 +46,37 @@ catalogs:
     size-limit: 11.1.6
     "@size-limit/file": 11.1.6
 
-  # Hive libraries: rc1 -stable builds of the current release line (1.28.10),
-  # published only in the hive group's GitLab registry (pnpm-config/.npmrc's @hiveio
-  # line). Not the 2.0.x line npmjs tags `latest`, which is older. The signers are
-  # wax's build. Beekeeper is the 1.28.10 release, the one exception from the -stable
-  # builds: the signers depend on exactly this version, so the signers wax publishes
-  # on npmjs must name a beekeeper npmjs has. It holds 1.28.9-rc0, the build the
-  # signers depended on before,
-  # for its large-buffer encrypt/decrypt fix (beekeeper#48) and its per-session
-  # unlock (beekeeper 903ca0bc), which hb-auth needs to check a password in a
-  # second session without touching the one it signs with; `overrides:` below
-  # keeps one beekeeper for consumers whose other packages pin another. Its embind
-  # glue has no `new Function` (older builds' does, which a nonce CSP blocks). This
-  # build converts a wallet, one way, to a salted KDF on its first unlock: apps on
-  # one origin share the wallet files, so no consumer can go back to an older
-  # beekeeper once one of them has opened a wallet with it.
-  # workerbee and hb-auth peer on wax `>= 1.28.8-0 < 1.29.0` and declare no other
-  # @hiveio package. healthchecker-component peers on tailwindcss ^4.0.0 and on wax
-  # `>=1.28.6-rc10-stable.260317114454 <1.29.0 || >=1.28.8-0 <1.29.0 || ^2.0.0`;
-  # no known peer mismatch.
+  # Hive libraries: releases, not -stable builds, from the hive group's GitLab
+  # registry (pnpm-config/.npmrc's @hiveio line). Each library keeps its own version
+  # line; they are not tied together: wax is on its 2.x line and the signers are
+  # wax's build (same version), beekeeper, workerbee and hb-auth are on 1.28.x, and
+  # healthchecker-component is on its own 2.0.x line. The 2.1.0 signers depend on
+  # exactly wax 2.1.0 and beekeeper 1.28.10 (wax-signers-external also on
+  # wax-signers-beekeeper 2.1.0).
+  # Beekeeper 1.28.10 carries the large-buffer encrypt/decrypt fix (beekeeper#48)
+  # and the per-session unlock (beekeeper 903ca0bc), which hb-auth needs to check
+  # a password in a second session without touching the one it signs with;
+  # `overrides:` below keeps one beekeeper for consumers whose other packages pin
+  # another. Its embind glue has no `new Function` (older builds' does, which a
+  # nonce CSP blocks). It converts a wallet, one way, to a salted KDF on its first
+  # unlock: apps on one origin share the wallet files, so no consumer can go back
+  # to an older beekeeper once one of them has opened a wallet with it.
+  # @hiveio peers: workerbee 1.28.11 and hb-auth 1.28.11 peer on wax
+  # `>= 1.28.8-0 < 1.29.0 || ^2.1.0`; healthchecker-component 2.0.4 peers on wax
+  # `>=1.28.8-0 <1.29.0 || ^2.1.0` (and on react/react-dom `^18.2.0 || ^19.0.0`,
+  # tailwindcss `^4.0.0`). wax 2.1.0 satisfies each; no other @hiveio peer. A move
+  # of any of these pins rechecks these ranges against the others' pins.
   hiveio-toolset:
-    "@hiveio/wax": 1.28.10-rc1-stable.261211184218
-    "@hiveio/wax-signers-external": 1.28.10-rc1-stable.261211184218
-    "@hiveio/wax-signers-keychain": 1.28.10-rc1-stable.261211184218
-    "@hiveio/wax-signers-metamask": 1.28.10-rc1-stable.261211184218
-    "@hiveio/wax-signers-peakvault": 1.28.10-rc1-stable.261211184218
-    "@hiveio/wax-signers-beekeeper": 1.28.10-rc1-stable.261211184218
+    "@hiveio/wax": 2.1.0
+    "@hiveio/wax-signers-external": 2.1.0
+    "@hiveio/wax-signers-keychain": 2.1.0
+    "@hiveio/wax-signers-metamask": 2.1.0
+    "@hiveio/wax-signers-peakvault": 2.1.0
+    "@hiveio/wax-signers-beekeeper": 2.1.0
     "@hiveio/beekeeper": 1.28.10
-    "@hiveio/workerbee": 1.28.4-rc1-stable.261029021233
-    "@hiveio/hb-auth": 1.28.4-rc0-stable.261123185133
-    "@hiveio/healthchecker-component": 2.0.3-stable.261120204600
+    "@hiveio/workerbee": 1.28.11
+    "@hiveio/hb-auth": 1.28.11
+    "@hiveio/healthchecker-component": 2.0.4
 
   react-toolset:
     react: 19.3.1
@@ -99,8 +100,8 @@ catalogs:
     "@tailwindcss/vite": 4.3.3
     "@tailwindcss/cli": 4.3.3
 
-# Until wax publishes signers built on the catalog's beekeeper, this forces their
-# exact beekeeper dependency to it. pnpm-catalog-sync.py merges these entries into
-# a monorepo's own `overrides:`.
+# Forces every package's beekeeper dependency to the catalog's, so a consumer whose
+# other packages pin another build keeps one beekeeper. pnpm-catalog-sync.py merges
+# these entries into a monorepo's own `overrides:`.
 overrides:
   "@hiveio/beekeeper": "catalog:hiveio-toolset"
