@@ -436,3 +436,66 @@ def test_failed_push_is_not_re_synced(monkeypatch: pytest.MonkeyPatch, capsys: p
     assert status == 1
     assert "not re-synced: hive/app, hive/monorepo" in capsys.readouterr().err
     assert not [call for call in gitlab.calls if call[0] in ("POST", "PUT")]
+
+
+class _UnindexedBranchGitLab(_RefusingGitLab):
+    """_RefusingGitLab whose first `unindexed` merge request creations answer that the source branch does not exist."""
+
+    def __init__(self: Self, unindexed: int) -> None:
+        super().__init__({})
+        self.unindexed = unindexed
+
+    def call(self: Self, method: str, path: str, data: Optional[Dict[str, Any]] = None) -> Any:
+        if method == "POST" and path.endswith("/merge_requests") and self.unindexed:
+            self.unindexed -= 1
+            self.calls.append((method, path, data))
+            raise resync_module._HTTPError(f'{method} {path}: HTTP 400 {{"message":{{"source_branch":["does not exist"]}}}}', 400)
+        return super().call(method, path, data)
+
+
+@pytest.mark.parametrize(("unindexed", "exit_status", "summary"), [
+    (1, 0, "re-synced and set to auto-merge: hive/app\n"),
+    (4, 0, "re-synced and set to auto-merge: hive/app\n"),
+    (5, 1, "not re-synced: hive/app"),
+])
+def test_merge_request_creation_waits_for_the_pushed_branch(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        unindexed: int, exit_status: int, summary: str) -> None:
+    monkeypatch.setattr(resync_module, "clone", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "resync", lambda *_args: "c0ffee")
+    monkeypatch.setattr(resync_module, "_pushed_with_tree", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "git", lambda *_args, **_kwargs: "")
+    waits: List[float] = []
+    monkeypatch.setattr(resync_module.time, "sleep", waits.append)
+    gitlab = _UnindexedBranchGitLab(unindexed)
+
+    status = resync_module._resync_all(gitlab, [SYMLINKING], "unused", "ab" * 20)
+
+    output = capsys.readouterr()
+    assert status == exit_status
+    assert summary in output.out + output.err
+    assert len([call for call in gitlab.calls if call[0] == "POST"]) == min(unindexed + 1, 5)
+    assert waits == [1, 2, 4, 8][:unindexed]
+
+
+def test_archived_consumer_is_skipped_without_a_push(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class _ArchivedGitLab(_FakeGitLab):
+        def call(self: Self, method: str, path: str, data: Optional[Dict[str, Any]] = None) -> Any:
+            self.calls.append((method, path, data))
+            return {"id": 3, "default_branch": "main", "archived": True}
+
+    def no_clone(*_args: Any) -> None:
+        raise AssertionError("an archived consumer is cloned")
+
+    monkeypatch.setattr(resync_module, "clone", no_clone)
+    gitlab = _ArchivedGitLab("c0ffee")
+
+    status = resync_module._resync_all(gitlab, [SYMLINKING], "unused", "ab" * 20)
+
+    assert status == 0
+    assert "skipped: archived: hive/app\n" in capsys.readouterr().out
+    assert [method for method, _path, _data in gitlab.calls] == ["GET"]
+
+
+def test_consumer_list_names_no_archived_project() -> None:
+    assert "hive/transaction-inspector" not in [consumer.project for consumer in consumers_module.read_consumers()]
