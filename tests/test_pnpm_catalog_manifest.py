@@ -98,7 +98,7 @@ def test_preloading_images_are_rebuilt_when_their_store_inputs_change(job: str, 
     ],
 )
 def test_preload_takes_the_hive_registry_from_npmrc(dockerfile: Path, copy_npmrc: str) -> None:
-    """The @hiveio -stable builds exist only in the hive GitLab registry: without its line the preload fails."""
+    """The catalog's @hiveio pins are resolved from the hive GitLab registry, which the preload takes from .npmrc."""
     assert HIVE_REGISTRY_LINE in (ROOT / "pnpm-config" / ".npmrc").read_text().splitlines()
     text = dockerfile.read_text()
     assert copy_npmrc in text
@@ -218,14 +218,13 @@ def test_framework_catalogs_are_on_their_majors_and_consistent() -> None:
     assert _major_minor(catalogs["typedoc-toolset"]["typedoc"]) == [0, 28]
 
 
-def test_hive_catalog_pins_stable_builds_of_the_current_line() -> None:
+def test_hive_catalog_pins_releases_with_the_signers_on_wax() -> None:
     hive = _str_catalogs()["hiveio-toolset"]
     wax = hive["@hiveio/wax"]
 
-    assert re.fullmatch(r"1\.28\.10-rc\d+-stable\.\d{12}", wax), wax
     assert {hive[p] for p in hive if p.startswith("@hiveio/wax-signers-")} == {wax}
-    # beekeeper is a release, not a -stable build: the signers wax publishes on npmjs depend on exactly it
-    assert all(re.search(r"-stable\.\d{12}$", version) for name, version in hive.items() if name != "@hiveio/beekeeper"), hive
+    prereleases = {name: version for name, version in hive.items() if not re.fullmatch(r"\d+\.\d+\.\d+", version)}
+    assert not prereleases, f"@hiveio pins must be releases: {prereleases}"
 
 
 def test_hive_catalog_beekeeper_is_the_release_npmjs_has_and_overrides_the_signers_pin() -> None:
