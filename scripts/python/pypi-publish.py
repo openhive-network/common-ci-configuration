@@ -3,10 +3,13 @@
 Publishes the Python packages listed in pypi-publish/packages.json to PyPI from
 the artifacts of their projects' protected tag pipelines (docs/pypi-publishing.md).
 
-  python3 scripts/python/pypi-publish.py
+  scripts/bash/pypi-publish.sh            in the publish_pypi job
+  scripts/bash/pypi-publish.sh <release>  outside a job, from a checkout of the tag
 
-Run by the manual publish_pypi job, which exists only in the pipeline of a
-protected tag of this repository. That tag is the release: X = CI_COMMIT_TAG.
+Run through scripts/bash/pypi-publish.sh, which installs the pinned uv first: by
+the manual publish_pypi job, which exists only in the pipeline of a protected tag
+of this repository, or by hand in the job's image. The tag is the release:
+X = CI_COMMIT_TAG.
 For every package, in the order of the list:
 
   1. its project must have the protected tag X, or else a protected tag
@@ -30,7 +33,11 @@ Inputs, all from the environment:
                       only: it is never on a command line and never printed.
   CI_API_V4_URL       GitLab's API
   CI_JOB_TOKEN        reads GitLab (in a job); GITLAB_TOKEN, a personal token,
-                      does the same for a trial run on a workstation.
+                      does the same outside a job.
+  CI_COMMIT_REF_PROTECTED  in a job: uploading needs "true".
+  CI_PROJECT_PATH,    outside a job: this repository on GitLab and the commit
+  CI_COMMIT_SHA       checked out. Uploading needs the commit to be the one of
+                      the protected tag X of this repository.
 
 Exit 1 on any failure.
 '''
@@ -569,7 +576,7 @@ def _print_links(plans: Sequence[PackagePlan]) -> None:
             print(f"    {PYPI_PROJECT_URL}/{plan.package.name}/{version}/")
 
 
-def _print_next_step(plans: Sequence[PackagePlan]) -> None:
+def _print_next_step(plans: Sequence[PackagePlan], in_job: bool) -> None:
     count = sum(item.result == TO_UPLOAD for plan in plans for item in plan.files)
     if not count:
         print(f"\nEvery file of this release is already on {PYPI_HOST} with the same sha256: there is nothing left to publish.")
@@ -577,18 +584,34 @@ def _print_next_step(plans: Sequence[PackagePlan]) -> None:
     print(f"\nThis was a trial run: nothing was uploaded. To publish the {count} file(s) marked 'to upload':\n"
           f"  1. On {PYPI_HOST} create an API token for this publication only (Account settings > API tokens). It must cover\n"
           f"     every package above.\n"
-          f"  2. Run this job again with the CI/CD variable {TOKEN_VARIABLE} set to that token: on this job's page select\n"
-          f"     'Retry job with modified values' (the arrow next to Retry), add the variable, select 'Run job again'.\n"
-          f"     Do not put the token anywhere else.\n"
+          + (f"  2. Run this job again with the CI/CD variable {TOKEN_VARIABLE} set to that token: on this job's page select\n"
+             f"     'Retry job with modified values' (the arrow next to Retry), add the variable, select 'Run job again'.\n"
+             f"     Do not put the token anywhere else.\n" if in_job else
+             f"  2. Run the same command again with the environment variable {TOKEN_VARIABLE} set to that token. Read it into\n"
+             f"     the variable (read -rs {TOKEN_VARIABLE}); do not put it on a command line or in a file.\n") +
           f"  3. Revoke the token on {PYPI_HOST} as soon as that run has finished.\n"
           f"Details: {DOCS}.")
 
 
-def _require_upload_context(token: str, environment: Mapping[str, str]) -> None:
+def _require_upload_context(token: str, environment: Mapping[str, str], gitlab: GitLab, release: str) -> None:
     if not token.startswith("pypi-"):
         raise PublishError(f"{TOKEN_VARIABLE} is not a PyPI API token (those start with pypi-)")
-    if environment.get("CI_COMMIT_REF_PROTECTED") != "true":
-        raise PublishError("publishing runs only in a job on a protected tag of this repository")
+    if environment.get("CI_JOB_TOKEN"):
+        # in a job GitLab says whether the ref is protected
+        if environment.get("CI_COMMIT_REF_PROTECTED") != "true":
+            raise PublishError("publishing runs only on a protected tag of this repository")
+        return
+    # outside a job (scripts/bash/pypi-publish.sh <release>): the same condition, read from GitLab and the checkout
+    this = environment.get("CI_PROJECT_PATH", "").strip()
+    if not this:
+        raise PublishError("CI_PROJECT_PATH is not set: it names this repository on GitLab")
+    tag = gitlab.tag(this, release)
+    if tag is None or tag.get("protected") is not True:
+        raise PublishError(f"publishing runs only on a protected tag of this repository: {this} has no protected tag {release}")
+    commit, checkout = tag["commit"]["id"], environment.get("CI_COMMIT_SHA", "").strip()
+    if checkout != commit:
+        raise PublishError(f"publishing {release} runs only from the commit of tag {release} of {this} ({commit[:8]}); "
+                           f"this checkout is at {checkout[:8] or 'an unknown commit'}")
 
 
 def _publish(environment: Mapping[str, str], services: Services, packages_file: Path, work: Path) -> int:
@@ -598,7 +621,7 @@ def _publish(environment: Mapping[str, str], services: Services, packages_file: 
     if not release:
         raise PublishError("CI_COMMIT_TAG is not set: the release is the tag of this repository the job runs on")
     if token:
-        _require_upload_context(token, environment)
+        _require_upload_context(token, environment, services.gitlab, release)
     print(f"Release {release}: {'publishing to ' + PYPI_HOST if token else 'trial run, nothing will be uploaded'}.", flush=True)
     plans = [plan_package(services, package, release, work) for package in packages]
     if any(plan.errors for plan in plans):
@@ -610,7 +633,7 @@ def _publish(environment: Mapping[str, str], services: Services, packages_file: 
         return 1
     if not token:
         print_plan(plans, release, "Plan")
-        _print_next_step(plans)
+        _print_next_step(plans, bool(environment.get("CI_JOB_TOKEN")))
         return 0
     succeeded = upload_all(plans, services, token)
     print_plan(plans, release, "Summary")
@@ -635,8 +658,8 @@ def run(environment: Mapping[str, str], services: Services, packages_file: Path,
         return 1
     finally:
         if token:
-            print(f"\nREVOKE THE TOKEN NOW: delete the API token given as {TOKEN_VARIABLE} in the account settings on {PYPI_HOST}. "
-                  "GitLab keeps the value with this job.", flush=True)
+            print(f"\nREVOKE THE TOKEN NOW: delete the API token given as {TOKEN_VARIABLE} in the account settings on {PYPI_HOST}."
+                  + (" GitLab keeps the value with this job." if environment.get("CI_JOB_TOKEN") else ""), flush=True)
 
 
 def main() -> int:

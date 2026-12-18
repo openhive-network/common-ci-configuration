@@ -20,7 +20,7 @@ Detailed documentation is available in `docs/`:
 - `image-cache-lookup.md` - Scripts for finding pre-built images and avoiding rebuilds
 - `npm-release-docs.md` - Release-only TypeDoc docs on GitLab Pages (`.npm_release_docs_pages_template`), the deprecated `.npm_push_doc_template` alias, and migrating off the wiki push
 - `npmjs-staged-publishing.md` - Staged (2FA-approved) publishing of @hiveio packages to npmjs: token, variable, approval
-- `pypi-publishing.md` - The manual `publish_pypi` job of a protected tag of this repository: publishing the Python packages of `pypi-publish/packages.json` to PyPI from the artifacts of their projects' protected tag pipelines (`scripts/python/pypi-publish.py`); release tags and `ccc-alias-*` tags, checks, messages, required settings
+- `pypi-publishing.md` - The manual `publish_pypi` job of a protected tag of this repository: publishing the Python packages of `pypi-publish/packages.json` to PyPI from the artifacts of their projects' protected tag pipelines (`scripts/bash/pypi-publish.sh`, which runs `scripts/python/pypi-publish.py`); release tags and `ccc-alias-*` tags, checks, messages, required settings, publishing by hand with the same script
 - `runner-trust.md` - Routing jobs to the trusted/untrusted runners by ref protection (`$RUNNER_TRUST`), and its checker
 
 ## Validation Commands

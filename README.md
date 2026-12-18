@@ -122,7 +122,7 @@ A Dockerfile without the ARG ignores it. For a deliberate exception set `NODE_VE
 
 ## Publishing Python packages to PyPI
 
-A release `X` is a protected tag `X` of this repository. Its pipeline has the manual job `publish_pypi`, which uploads the Python packages listed in [pypi-publish/packages.json](pypi-publish/packages.json) to PyPI, from the artifacts of their projects' protected tag pipelines: each project carries the protected tag `X`, or a protected `ccc-alias-X` on the commit of its own version tag. Run without a variable it is a trial run that checks everything and prints the plan; run with `PUBLISH_PYPI_TOKEN` (a one-time PyPI token) it publishes. The flow, the checks, the messages, the security notes and the settings this repository and the source projects need: [docs/pypi-publishing.md](docs/pypi-publishing.md).
+A release `X` is a protected tag `X` of this repository. Its pipeline has the manual job `publish_pypi`, which uploads the Python packages listed in [pypi-publish/packages.json](pypi-publish/packages.json) to PyPI, from the artifacts of their projects' protected tag pipelines: each project carries the protected tag `X`, or a protected `ccc-alias-X` on the commit of its own version tag. Run without a variable it is a trial run that checks everything and prints the plan; run with `PUBLISH_PYPI_TOKEN` (a one-time PyPI token) it publishes. The job is one call, `scripts/bash/pypi-publish.sh`; the same call in the job's image publishes by hand, without the token reaching GitLab. The flow, the checks, the messages, the security notes and the settings this repository and the source projects need: [docs/pypi-publishing.md](docs/pypi-publishing.md).
 
 ## Pipeline Skip Variables
 

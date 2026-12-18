@@ -9,7 +9,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -51,8 +53,13 @@ BETA_JOBS = {"build_wheel: [3.12]": {f"python/dist/{BETA_WHEELS[0]}": b"beta312"
              "build_wheel: [3.14]": {f"python/dist/{BETA_WHEELS[1]}": b"beta314"}}
 # shaped like a PyPI token, but not one
 FAKE_TOKEN = "pypi-" + "AgEIcHlwaS5vcmcCJGZha2UtdG9rZW4tZm9yLXRlc3Rz" * 3
-TRIAL = {"CI_COMMIT_TAG": RELEASE}
-PUBLISHING = {"CI_COMMIT_TAG": RELEASE, "CI_COMMIT_REF_PROTECTED": "true", "PUBLISH_PYPI_TOKEN": FAKE_TOKEN}
+# in the job (GitLab gives it a job token) ...
+TRIAL = {"CI_COMMIT_TAG": RELEASE, "CI_JOB_TOKEN": "job-token"}
+PUBLISHING = {**TRIAL, "CI_COMMIT_REF_PROTECTED": "true", "PUBLISH_PYPI_TOKEN": FAKE_TOKEN}
+# ... and outside one, as scripts/bash/pypi-publish.sh sets it from the call and the checkout
+THIS = "hive/common-ci-configuration"
+BY_HAND_TRIAL = {"CI_COMMIT_TAG": RELEASE, "GITLAB_TOKEN": "personal-token", "CI_PROJECT_PATH": THIS}
+BY_HAND = {**BY_HAND_TRIAL, "CI_COMMIT_SHA": hashlib.sha256(b"ccc").hexdigest()[:40], "PUBLISH_PYPI_TOKEN": FAKE_TOKEN}
 
 
 def _sha(data: bytes) -> str:
@@ -724,7 +731,7 @@ def test_an_error_that_quotes_the_token_is_printed_without_it(tmp_path: Path, ca
 
 @pytest.mark.parametrize("environment, message", [
     ({"PUBLISH_PYPI_TOKEN": "hunter2"}, "PUBLISH_PYPI_TOKEN is not a PyPI API token"),
-    ({"CI_COMMIT_REF_PROTECTED": "false"}, "publishing runs only in a job on a protected tag"),
+    ({"CI_COMMIT_REF_PROTECTED": "false"}, "publishing runs only on a protected tag of this repository"),
     ({"CI_COMMIT_TAG": ""}, "CI_COMMIT_TAG is not set"),
 ])
 def test_publishing_needs_a_pypi_token_and_a_protected_tag(tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -733,6 +740,46 @@ def test_publishing_needs_a_pypi_token_and_a_protected_tag(tmp_path: Path, capsy
     output = capsys.readouterr().out
     assert code == 1 and uploader.uploaded == [] and message in output
     assert "hunter2" not in output and "REVOKE THE TOKEN NOW" in output
+
+
+def _world_with_this_tag(commit: str = BY_HAND["CI_COMMIT_SHA"], protected: bool = True) -> FakeGitLab:
+    gitlab = _world().gitlab
+    gitlab.add_tag(THIS, RELEASE, commit, protected)
+    return gitlab
+
+
+def test_outside_a_job_it_publishes_from_the_commit_of_the_protected_tag_of_this_repository(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, uploader = _run(_world_with_this_tag(), tmp_path, BY_HAND)
+    output = capsys.readouterr().out
+    assert code == 0 and [name for name, _ in uploader.uploaded] == [ALPHA_WHEEL, *BETA_WHEELS]
+    last = output.rstrip().splitlines()[-1]
+    assert last.startswith("REVOKE THE TOKEN NOW") and "GitLab keeps the value" not in last, "no job holds the token"
+
+
+@pytest.mark.parametrize("gitlab, environment, message", [
+    (_world().gitlab, {}, f"{THIS} has no protected tag {RELEASE}"),
+    (_world_with_this_tag(protected=False), {}, f"{THIS} has no protected tag {RELEASE}"),
+    (_world_with_this_tag(), {"CI_COMMIT_SHA": "f" * 40}, "this checkout is at ffffffff"),
+    (_world_with_this_tag(), {"CI_COMMIT_SHA": ""}, "this checkout is at an unknown commit"),
+    (_world_with_this_tag(), {"CI_PROJECT_PATH": ""}, "CI_PROJECT_PATH is not set"),
+    # what GitLab says in a job counts only in a job
+    (_world().gitlab, {"CI_COMMIT_REF_PROTECTED": "true"}, f"{THIS} has no protected tag {RELEASE}"),
+])
+def test_outside_a_job_publishing_needs_the_protected_tag_and_its_commit_checked_out(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], gitlab: FakeGitLab, environment: Dict[str, str], message: str) -> None:
+    code, uploader = _run(gitlab, tmp_path, {**BY_HAND, **environment})
+    output = capsys.readouterr().out
+    assert code == 1 and uploader.uploaded == [] and message in output and "REVOKE THE TOKEN NOW" in output
+
+
+def test_a_trial_run_outside_a_job_needs_no_tag_here_and_says_how_to_publish_by_hand(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, uploader = _run(_world().gitlab, tmp_path, BY_HAND_TRIAL)
+    output = capsys.readouterr().out
+    assert code == 0 and uploader.uploaded == []
+    assert "Run the same command again with the environment variable PUBLISH_PYPI_TOKEN" in output
+    assert "Retry job with modified values" not in output
 
 
 def test_uv_gets_the_token_through_its_environment_never_on_the_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1037,9 +1084,8 @@ def test_the_job_exists_only_on_a_protected_tag_is_manual_and_takes_its_token_wh
     assert "when" not in job and job["interruptible"] is False and job["retry"] == 0 and job["resource_group"] == "publish_pypi"
     assert job["needs"] == [], "no job hands this one variables through a dotenv report"
     assert "PUBLISH_PYPI_TOKEN" in job["manual_confirmation"]
-    script = "\n".join(job["before_script"] + job["script"])
-    assert "PUBLISH_PYPI_TOKEN" not in script, "the token is read from the environment, never placed on a command line"
-    assert "--require-hashes" in script and "--requirement=pypi-publish/requirements.txt" in script
+    # one call; a before_script would be a second place that has to be repeated when publishing by hand
+    assert job["script"] == ["scripts/bash/pypi-publish.sh"] and "before_script" not in job
     # the token is a variable of the manual job: no pipeline-level variable, no default
     assert not [name for name in config["variables"] if name.startswith("PUBLISH_")]
     assert "PUBLISH_PYPI_TOKEN" not in job.get("variables", {})
@@ -1050,3 +1096,63 @@ def test_the_uploader_is_pinned_by_version_and_hash() -> None:
     requirements = [line for line in lines if line and not line.startswith("#")]
     assert re.fullmatch(r"uv==\d+\.\d+\.\d+", requirements[0])
     assert len(requirements) >= 2 and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", line) for line in requirements[1:])
+
+
+WRAPPER = ROOT / "scripts" / "bash" / "pypi-publish.sh"
+
+
+def _wrapper(tmp_path: Path, arguments: Sequence[str], environment: Dict[str, str], dirty: bool = False) -> "subprocess.CompletedProcess[str]":
+    """Runs the wrapper with stand-ins for pip, python3 and git, which report how they were called."""
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    stand_ins = {
+        "pip": 'echo "pip $*"',
+        "python3": 'echo "python3 $* tag=${CI_COMMIT_TAG:-} sha=${CI_COMMIT_SHA:-} api=${CI_API_V4_URL:-} this=${CI_PROJECT_PATH:-}"',
+        "git": 'case "$1" in rev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;; status) ' + ('echo " M pypi-publish/packages.json"' if dirty else "true") + " ;; esac",
+    }
+    for name, body in stand_ins.items():
+        tool = tools / name
+        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.chmod(0o755)
+    return subprocess.run([str(WRAPPER), *arguments], env={"PATH": f"{tools}:/usr/bin:/bin", **environment}, text=True,
+                          capture_output=True, check=False)
+
+
+def test_the_wrapper_is_executable_and_keeps_the_token_off_every_command_line() -> None:
+    assert os.access(WRAPPER, os.X_OK)
+    text = WRAPPER.read_text()
+    assert "--require-hashes" in text and "--requirement=pypi-publish/requirements.txt" in text
+    assert all("PUBLISH_PYPI_TOKEN" not in line or line.lstrip().startswith(("#", "if ")) for line in text.splitlines())
+
+
+def test_in_a_job_the_wrapper_installs_uv_and_runs_the_script_with_the_jobs_own_variables(tmp_path: Path) -> None:
+    done = _wrapper(tmp_path, [], {"CI_JOB_TOKEN": "job-token", "CI_COMMIT_TAG": RELEASE, "CI_API_V4_URL": "https://gitlab.example/api/v4"})
+    assert done.returncode == 0, done.stderr
+    install, script = done.stdout.splitlines()
+    assert install.startswith("pip install") and "--require-hashes" in install
+    assert script == f"python3 scripts/python/pypi-publish.py tag={RELEASE} sha= api=https://gitlab.example/api/v4 this="
+
+
+def test_outside_a_job_the_wrapper_takes_the_release_from_its_argument_and_the_commit_from_the_checkout(tmp_path: Path) -> None:
+    done = _wrapper(tmp_path, [RELEASE], {"GITLAB_TOKEN": "personal-token", "PUBLISH_PYPI_TOKEN": FAKE_TOKEN})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == (f"python3 scripts/python/pypi-publish.py tag={RELEASE} "
+                                           f"sha=0123456789abcdef0123456789abcdef01234567 api=https://gitlab.syncad.com/api/v4 this={THIS}")
+    assert FAKE_TOKEN not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("arguments, environment, dirty, message", [
+    ([RELEASE], {"CI_JOB_TOKEN": "job-token"}, False, "call this script without arguments"),
+    ([], {"GITLAB_TOKEN": "personal-token"}, False, "usage:"),
+    ([RELEASE], {}, False, "GITLAB_TOKEN is not set"),
+    ([RELEASE], {"GITLAB_TOKEN": "personal-token", "PUBLISH_PYPI_TOKEN": FAKE_TOKEN}, True, "uncommitted changes"),
+])
+def test_the_wrapper_refuses_a_wrong_call_before_anything_is_installed(tmp_path: Path, arguments: List[str], environment: Dict[str, str],
+                                                                       dirty: bool, message: str) -> None:
+    done = _wrapper(tmp_path, arguments, environment, dirty)
+    assert done.returncode == 1 and message in done.stderr and done.stdout == "" and FAKE_TOKEN not in done.stderr
+
+
+def test_a_trial_run_by_hand_may_come_from_a_changed_checkout(tmp_path: Path) -> None:
+    done = _wrapper(tmp_path, [RELEASE], {"GITLAB_TOKEN": "personal-token"}, dirty=True)
+    assert done.returncode == 0 and "python3 scripts/python/pypi-publish.py" in done.stdout
