@@ -291,9 +291,10 @@ def test_merge_request_is_set_to_merge_unless_the_consumer_is_no_auto_merge(auto
     gitlab = _FakeGitLab("c0ffee")
     consumer = SYMLINKING._replace(auto_merge=auto_merge)
 
-    url = resync_module._publish(gitlab, {"id": 3, "default_branch": "main"}, consumer, "c0ffee", "ab" * 20)
+    outcome = resync_module._publish(gitlab, {"id": 3, "default_branch": "main"}, consumer, "c0ffee", "ab" * 20)
 
-    assert url.endswith("/merge_requests/7")
+    assert outcome.message.startswith("https://gitlab.example/hive/app/-/merge_requests/7")
+    assert outcome.state == (resync_module._AUTO_MERGE if auto_merge else resync_module._AWAITING)
     created = [data for method, path, data in gitlab.calls if method == "POST"]
     assert len(created) == 1 and created[0]["source_branch"] == "ccc-catalog-resync" and created[0]["target_branch"] == "main"
     merges = [data for method, path, data in gitlab.calls if path.endswith("/merge_requests/7/merge")]
@@ -330,7 +331,7 @@ def test_resync_branch_already_carrying_the_tree_is_not_pushed_again(tmp_path: P
         repo, consumer, tmp_path / "ccc", commit, LOCKFILE_COMMAND))
 
     def run(gitlab: _FakeGitLab) -> str:
-        result: str = resync_module._process(gitlab, MONOREPO, "unused", ccc["new"])
+        result: str = resync_module._process(gitlab, MONOREPO, "unused", ccc["new"]).message
         return result
 
     first = run(_FakeProjectGitLab(origin))
@@ -362,3 +363,76 @@ def test_without_token_the_job_skips_and_passes() -> None:
     assert proc.returncode == 0
     assert "CATALOG_RESYNC_TOKEN is not set, skipping" in proc.stdout
     assert "api and write_repository" in proc.stdout
+
+
+class _RefusingGitLab(_FakeGitLab):
+    """_FakeGitLab answering the project lookup, and refusing with HTTP `refused[(method, path suffix)]`."""
+
+    def __init__(self: Self, refused: Dict[Any, int], sha: str = "c0ffee") -> None:
+        super().__init__(sha)
+        self.refused = refused
+
+    def call(self: Self, method: str, path: str, data: Optional[Dict[str, Any]] = None) -> Any:
+        for (refused_method, suffix), code in self.refused.items():
+            if method == refused_method and path.endswith(suffix):
+                raise resync_module._HTTPError(f"{method} {path}: HTTP {code} refused", code)
+        if method == "GET" and path.startswith("/projects/") and path.count("/") == 2:
+            return {"id": 3, "default_branch": "main"}
+        return super().call(method, path, data)
+
+
+@pytest.mark.parametrize(("refused", "exit_status", "summary"), [
+    ({}, 0, "re-synced and set to auto-merge: hive/app\n"),
+    ({("PUT", "/merge"): 401}, 0, "re-synced awaiting a maintainer: hive/app (https://gitlab.example/hive/app/-/merge_requests/7;"
+                                  " auto-merge not set: PUT /projects/3/merge_requests/7/merge: HTTP 401 refused, a maintainer merges it)"),
+    ({("PUT", "/merge"): 403}, 0, "re-synced awaiting a maintainer: hive/app (https://"),
+    ({("PUT", "/merge"): 405}, 1, "not re-synced: hive/app"),
+    ({("POST", "/merge_requests"): 400}, 1, "not re-synced: hive/app"),
+    ({("POST", "/merge_requests"): 401}, 1, "not re-synced: hive/app"),
+    ({("GET", "/projects/hive%2Fapp"): 401}, 1, "not re-synced: hive/app"),
+])
+def test_only_an_up_to_date_merge_request_counts_as_re_synced(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        refused: Dict[Any, int], exit_status: int, summary: str) -> None:
+    monkeypatch.setattr(resync_module, "clone", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "resync", lambda *_args: "c0ffee")
+    monkeypatch.setattr(resync_module, "_pushed_with_tree", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "git", lambda *_args, **_kwargs: "")
+
+    status = resync_module._resync_all(_RefusingGitLab(refused), [SYMLINKING], "unused", "ab" * 20)
+
+    output = capsys.readouterr()
+    assert status == exit_status
+    assert summary in output.out + output.err
+    if exit_status:
+        assert "hive/app: FAILED: " in output.err
+        assert "re-synced and set to auto-merge: none\nre-synced awaiting a maintainer: none" in output.out.replace(
+            "pnpm-catalog-resync: ", "")
+
+
+def test_merge_request_without_a_pipeline_in_time_awaits_a_maintainer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resync_module, "_PIPELINE_WAIT", -1)
+    gitlab = _FakeGitLab("an-older-commit")
+
+    outcome = resync_module._publish(gitlab, {"id": 3, "default_branch": "main"}, SYMLINKING, "c0ffee00", "ab" * 20)
+
+    assert outcome.state == resync_module._AWAITING
+    assert outcome.message.endswith("auto-merge not set: no pipeline for c0ffee00 after -1s, a maintainer merges it")
+    assert not [path for _method, path, _data in gitlab.calls if path.endswith("/merge")]
+
+
+def test_failed_push_is_not_re_synced(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def refuse_push(*args: Any, **_kwargs: Any) -> str:
+        raise subprocess.CalledProcessError(1, ["git", *args[1:]])
+
+    monkeypatch.setattr(resync_module, "clone", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "resync", lambda *_args: "c0ffee")
+    monkeypatch.setattr(resync_module, "_pushed_with_tree", lambda *_args: None)
+    monkeypatch.setattr(resync_module, "git", refuse_push)
+    gitlab = _RefusingGitLab({})
+
+    status = resync_module._resync_all(gitlab, [SYMLINKING, MONOREPO], "unused", "ab" * 20)
+
+    assert status == 1
+    assert "not re-synced: hive/app, hive/monorepo" in capsys.readouterr().err
+    assert not [call for call in gitlab.calls if call[0] in ("POST", "PUT")]
