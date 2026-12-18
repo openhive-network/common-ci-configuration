@@ -66,7 +66,9 @@ variables:
           echo "No pnpm-lock.yaml in ${pnpm_workspace_root} after the unfrozen install (pnpm-workspace.yaml searched from ${PWD} up to /)" >&2
           exit 1
         fi
-        cp "${pnpm_workspace_root}/pnpm-lock.yaml" "${CI_PROJECT_DIR}/pnpm-lock.catalog-refreshed.yaml" || exit $?
+        # An earlier job's refreshed lockfile may already be there as a downloaded artifact, which the job's user
+        # cannot write to; --remove-destination replaces it instead of opening it for writing
+        cp --remove-destination "${pnpm_workspace_root}/pnpm-lock.yaml" "${CI_PROJECT_DIR}/pnpm-lock.catalog-refreshed.yaml" || exit $?
         echo "Refreshed lockfile kept as the pnpm-lock.catalog-refreshed.yaml artifact"
       fi
 
@@ -335,6 +337,13 @@ variables:
   script:
     # project version info must be regenerated accoring to correct target registry, package scope and name
     - /home/emscripten/scripts/npm_generate_version.sh "${SOURCE_DIR}" "registry.npmjs.org/" "@hiveio" "${NPM_PACKAGE_NAME}" "${CI_COMMIT_REF_PROTECTED}" "${CI_COMMIT_TAG}"
+    # A prerelease (1.2.3-rc0) must not become what `npm install <package>` gives: at npmjs it goes under the
+    # dist-tag "next", and "latest" stays on the last release. The version script marks every tag build "latest".
+    - |
+      if [ -f "${SOURCE_DIR}/package.json" ] && [ "$(jq -r '(.version | test("-")) and .publishConfig.tag == "latest"' "${SOURCE_DIR}/package.json")" = "true" ]; then
+        jq '.publishConfig.tag = "next"' "${SOURCE_DIR}/package.json" > "${SOURCE_DIR}/package.json.tmp" && mv "${SOURCE_DIR}/package.json.tmp" "${SOURCE_DIR}/package.json"
+        echo "Prerelease $(jq -r '.version' "${SOURCE_DIR}/package.json"): dist-tag at npmjs set to next"
+      fi
     - echo -e "\e[0Ksection_start:$(date +%s):publishing[collapsed=false]\r\e[0KAttempting to stage a package release at registry.npmjs.org..."
     - |
       set -euo pipefail
@@ -385,7 +394,9 @@ variables:
         VERSION="$(jq -r '.version' package.json)"
         PACKAGE_DIST_TAG="$(jq -r '.publishConfig.tag // empty' package.json)"
         PACKAGE_DIST_TAG="${PACKAGE_DIST_TAG:-${BUILT_PACKAGE_DIST_TAG:-latest}}"
-        echo "Package ${NAME}@${VERSION} (dist-tag: ${PACKAGE_DIST_TAG}), pnpm-pack sha512 (not the staged tarball; npm re-packs - compare contents): $(sha512sum "${TARBALL}" | cut -d' ' -f1)"
+        # The same rule for the packages of a workspace that carry no dist-tag of their own
+        case "${VERSION}" in *-*) [ "${PACKAGE_DIST_TAG}" = "latest" ] && PACKAGE_DIST_TAG="next" ;; esac
+        echo "Package ${NAME}@${VERSION} (dist-tag: ${PACKAGE_DIST_TAG}), tarball $(basename "${TARBALL}") sha1 $(sha1sum "${TARBALL}" | cut -d' ' -f1) sha512 $(sha512sum "${TARBALL}" | cut -d' ' -f1)"
 
         # Published versions are public metadata - query without the token so a token problem cannot hide them
         if [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "${NAME}@${VERSION}" version --registry "${NPMJS_REGISTRY}" 2>/dev/null || true)" = "${VERSION}" ]; then
@@ -405,8 +416,10 @@ variables:
         fi
 
         echo "Staging ${NAME}@${VERSION} with dist-tag ${PACKAGE_DIST_TAG}"
-        # The directory holds the exact packed content - lifecycle scripts already ran during `pnpm pack`
-        npm stage publish --access public --tag "${PACKAGE_DIST_TAG}" --registry "${NPMJS_REGISTRY}" --ignore-scripts
+        # The tarball itself is staged, never a re-pack of its content: npm sends a given .tgz byte for byte,
+        # so the staged version has the hashes of the artifact and a release tool can compare the two.
+        # Lifecycle scripts already ran during `pnpm pack`.
+        npm stage publish "${TARBALL}" --access public --tag "${PACKAGE_DIST_TAG}" --registry "${NPMJS_REGISTRY}" --ignore-scripts
         echo "Staged. A maintainer must now approve it with 2FA: npm stage list ${NAME}; npm stage approve <stage-id> --otp <code>"
         npm stage list "${NAME}" --registry "${NPMJS_REGISTRY}" || true
       done

@@ -224,12 +224,13 @@ def test_hive_catalog_pins_stable_builds_of_the_current_line() -> None:
 
     assert re.fullmatch(r"1\.28\.10-rc\d+-stable\.\d{12}", wax), wax
     assert {hive[p] for p in hive if p.startswith("@hiveio/wax-signers-")} == {wax}
-    assert all(re.search(r"-stable\.\d{12}$", version) for version in hive.values()), hive
+    # beekeeper is a release, not a -stable build: the signers wax publishes on npmjs depend on exactly it
+    assert all(re.search(r"-stable\.\d{12}$", version) for name, version in hive.items() if name != "@hiveio/beekeeper"), hive
 
 
-def test_hive_catalog_beekeeper_is_the_large_buffer_fixed_line_and_overrides_the_signers_pin() -> None:
+def test_hive_catalog_beekeeper_is_the_release_npmjs_has_and_overrides_the_signers_pin() -> None:
     """The override keeps one beekeeper when a consumer's other packages pin another build."""
     workspace = yaml.safe_load(PNPM_CATALOG.read_text())
 
-    assert re.fullmatch(r"1\.28\.9-rc0-stable\.\d{12}", str(workspace["catalogs"]["hiveio-toolset"]["@hiveio/beekeeper"]))
+    assert re.fullmatch(r"1\.28\.\d+", str(workspace["catalogs"]["hiveio-toolset"]["@hiveio/beekeeper"]))
     assert workspace["overrides"] == {"@hiveio/beekeeper": "catalog:hiveio-toolset"}
