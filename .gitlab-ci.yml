@@ -312,7 +312,9 @@ pnpm_catalog_resync:
     - when: manual
 
 # Publishes the Python packages of pypi-publish/packages.json to PyPI from the
-# artifacts of their projects' protected tag pipelines (scripts/python/pypi-publish.py).
+# artifacts of their projects' protected tag pipelines (scripts/bash/pypi-publish.sh,
+# the one call that installs the pinned uv and runs scripts/python/pypi-publish.py;
+# the same call publishes by hand in this job's image).
 # How to use it: pypi-publish/README.md
 # (https://gitlab.syncad.com/hive/common-ci-configuration/-/blob/develop/pypi-publish/README.md);
 # reference: docs/pypi-publishing.md. The job exists only in the pipeline of a protected tag
@@ -333,11 +335,8 @@ publish_pypi:
     Without the job variable PUBLISH_PYPI_TOKEN this is a trial run: it checks the
     release and prints the plan, nothing is uploaded. With it, the packages of this
     tag are uploaded to pypi.org, which cannot be taken back. Run the job?
-  before_script:
-    # uv uploads the files (uv publish); pypi-publish/requirements.txt pins it by sha256
-    - 'pip install --quiet --disable-pip-version-check --require-hashes --only-binary=:all: --requirement=pypi-publish/requirements.txt'
   script:
-    - python3 scripts/python/pypi-publish.py
+    - scripts/bash/pypi-publish.sh
   rules:
     - *skip_on_renovate_rule
     - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"

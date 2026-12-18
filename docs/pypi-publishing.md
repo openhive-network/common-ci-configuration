@@ -5,7 +5,8 @@ packages to PyPI. It takes the files from the artifacts of the wheel build jobs
 in each project's **protected tag pipeline**, checks them, and uploads them with
 `uv publish`. It runs only here: it starts nothing in any other repository.
 
-- Script: `scripts/python/pypi-publish.py` (tests: `tests/test_pypi_publish.py`)
+- Script: `scripts/bash/pypi-publish.sh`, the one call the job makes and the call for publishing by hand
+  ("Running it by hand"); it runs `scripts/python/pypi-publish.py` (tests: `tests/test_pypi_publish.py`)
 - Package list: `pypi-publish/packages.json`
 - Job: `publish_pypi` in `.gitlab-ci.yml`; `pypi-publish/requirements.txt` pins `uv`
 
@@ -221,6 +222,19 @@ project or package names; the list is the only place.
   protected tag, `docs/runner-trust.md`), in the `python-test-tools` image, and
   installs `uv` from PyPI at the version and sha256 pinned in
   `pypi-publish/requirements.txt`.
+- **Protect the container tags the release goes through.** This project
+  protects no tag of its container registry, so every Developer can push another
+  image under `python-test-tools:develop`, the image this job runs in with the
+  PyPI token, and under the tags the wheels are built in (hive/hive:
+  `ci-base-image:pypa_2_28-pg18-7`). *Settings > Packages and registries >
+  Container registry > Protected container tags*, or reference the images by
+  digest. Until then, whoever can push to this registry can read the token of a
+  publication without being able to start one.
+- **Who is a Maintainer here.** The Maintainers of this project create the
+  release tag, run the job, change the protection rules and merge into `develop`,
+  whose templates build the wheels of hive/hive, hive/wax-spec-generator and
+  hive/clive. An automation account with that role (`aidev-bot` has it here and
+  in hive/wax and hive/beekeeper) can do all of it.
 
 ### In the source projects
 
@@ -270,6 +284,13 @@ whose tag pattern is not anchored at the start (hive/wax); with the pattern
 `default-unprefixed` it ignores the alias. If the version tag is lightweight as
 well, both have the same date and the order is an accident: use annotated
 version tags.
+
+**Build on the tag, always.** The publisher takes the artifacts of the tag
+pipeline's job, but a job may itself take its file from somewhere else.
+hive/hive's `hiveio_api_package` reuses a wheel of the same version when the
+package registry already has one, and a branch pipeline can put it there
+(hiveio-api 1.28.10 came from a branch pipeline that way). On a protected tag
+such a job has to build.
 
 **Job token access.** The job reads the projects with its CI job token, which
 has the rights of the person who runs the job, limited to what each project
@@ -339,7 +360,10 @@ from expiring.
   job, does not mask it in the log, and shows it again in the *Retry job with
   modified values* form to members who may run the job. A plain *Retry* runs the
   job again with the same token. Create the token for one publication and revoke
-  it when the job ends. The script removes the variable from its own
+  it when the job ends; PyPI scopes a token to one project or to the whole
+  account, so a token for all the listed packages is an account-wide one.
+  Publishing by hand ("Running it by hand") keeps the token out of GitLab
+  altogether. The script removes the variable from its own
   environment, hands it only to `uv`, and redacts it from all output. Never run
   the job with `CI_DEBUG_TRACE`: debug logging prints every variable.
 - **The person who runs the job is trusted.** A variable given to a manual job
@@ -350,8 +374,10 @@ from expiring.
 - **What is not protected.** The job trusts the listed projects' protected tags
   and their CI: whoever can push a protected tag there, or change what the wheel
   job builds on it, decides what is published. It trusts the tagged commit of
-  this repository (the script, the package list, the job) and the
-  `python-test-tools` image. It does not verify the content of a wheel
+  this repository (the script, the package list, the job), the
+  `python-test-tools` image, which is a moving tag until it is protected or
+  pinned ("Required settings"), and the runner: the isolation of jobs on the
+  trusted runners has not been examined. It does not verify the content of a wheel
   (dependencies, metadata, whether it installs from PyPI alone); do that before
   running the job with the token. It cannot take anything back: a published file
   name is used up for good.
@@ -359,14 +385,37 @@ from expiring.
   `deploy_*_to_pypi` jobs and `PYPI_AUTHORIZATION_TOKEN` variables, PyPI can be
   reached without this job. Remove both once this job is in use.
 
-## Trial run on a workstation
+## Running it by hand
+
+`scripts/bash/pypi-publish.sh` is the whole publication in one call: it installs
+the pinned `uv` (`pypi-publish/requirements.txt`) and runs
+`scripts/python/pypi-publish.py`. The job calls it without arguments. Outside a
+job it takes the release as its argument:
 
 ```bash
-CI_COMMIT_TAG=1.28.10 CI_API_V4_URL=https://gitlab.syncad.com/api/v4 \
-  GITLAB_TOKEN=<personal token with read_api> python3 scripts/python/pypi-publish.py
+read -rs GITLAB_TOKEN && export GITLAB_TOKEN    # personal access token, read_api
+scripts/bash/pypi-publish.sh 1.28.10
 ```
 
-It reads GitLab with the personal token (the tags are readable without one, the
-pipelines, jobs and artifacts are not) and PyPI anonymously, and uploads
-nothing. Publishing is the job's business: with `PUBLISH_PYPI_TOKEN` set, the
-script stops unless it runs for a protected tag (`CI_COMMIT_REF_PROTECTED`).
+It needs the environment the job has, which is the image named by
+`PYTHON_TEST_TOOLS_IMAGE` (Python, pip, git); `pypi-publish/README.md` has the
+`docker run` call. Any environment with those three does for a trial run.
+
+Outside a job the wrapper sets what GitLab sets in one: `CI_COMMIT_TAG` from the
+argument, `CI_COMMIT_SHA` from `git rev-parse HEAD`, and `CI_API_V4_URL` and
+`CI_PROJECT_PATH` to this instance and this repository unless they are given.
+GitLab is read with the personal token (the tags are readable without one, the
+pipelines, jobs and artifacts are not), PyPI anonymously.
+
+Without `PUBLISH_PYPI_TOKEN` it is a trial run from whatever is checked out.
+With it, the conditions of the job apply, read from GitLab instead of taken from
+the job:
+
+- this repository has the protected tag `X` (the job: `CI_COMMIT_REF_PROTECTED`);
+- the checkout is at that tag's commit and has no uncommitted change, so the
+  script and the package list are the ones of the release.
+
+What differs from the job: the token is in the environment of one process on the
+publisher's machine and never stored by GitLab, and nothing on GitLab's side
+stops a person with a PyPI token from running something else. The two conditions
+above guard against a mistake, not against the person who runs the script.

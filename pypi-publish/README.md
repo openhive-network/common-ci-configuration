@@ -16,8 +16,12 @@ message and the settings the job needs, is
   `artifactPath`, the directory of those files in the artifacts.
 - `requirements.txt`: the pinned `uv` the job uploads with.
 
-The script is [scripts/python/pypi-publish.py](../scripts/python/pypi-publish.py);
-the job is `publish_pypi` in [.gitlab-ci.yml](../.gitlab-ci.yml).
+One call does the whole publication:
+[scripts/bash/pypi-publish.sh](../scripts/bash/pypi-publish.sh) installs the pinned
+`uv` and runs [scripts/python/pypi-publish.py](../scripts/python/pypi-publish.py),
+which checks the release and uploads. The job `publish_pypi` in
+[.gitlab-ci.yml](../.gitlab-ci.yml) is that call in the `python-test-tools` image;
+the same call in the same image publishes by hand (below).
 
 ## How a release is expressed
 
@@ -64,6 +68,44 @@ out of a release, remove it from `packages.json` before tagging this repository.
 `PUBLISH_PYPI_TOKEN` is the only input. Without it the job is a trial run; with
 it the job publishes. There is no other mode and no switch to skip a package or
 a check.
+
+## Publishing by hand, without the job
+
+The job only supplies the environment: the image named by
+`PYTHON_TEST_TOOLS_IMAGE` and a checkout of the release tag. The same script run
+by hand in that image does the same checks and the same uploads, and the PyPI
+token then never reaches GitLab.
+
+Steps 1 to 3 above stay as they are: the release is still the protected tag `X`
+of this repository. Then, on a machine with Docker:
+
+```bash
+git clone https://gitlab.syncad.com/hive/common-ci-configuration.git
+cd common-ci-configuration
+git checkout 1.28.10                      # the release tag, nothing else
+
+read -rs GITLAB_TOKEN && export GITLAB_TOKEN    # personal access token, read_api
+
+publish() {
+  docker run --rm -e GITLAB_TOKEN -e PUBLISH_PYPI_TOKEN -v "$PWD":/ccc -w /ccc \
+    registry.gitlab.syncad.com/hive/common-ci-configuration/python-test-tools:develop \
+    scripts/bash/pypi-publish.sh 1.28.10
+}
+
+publish                                    # trial run: checks and plan, no upload
+
+read -rs PUBLISH_PYPI_TOKEN && export PUBLISH_PYPI_TOKEN
+publish                                    # publishes
+unset PUBLISH_PYPI_TOKEN                   # and revoke the token on pypi.org
+```
+
+`read -rs` keeps both tokens out of the shell history, and `-e NAME` without a
+value hands them to the container without putting them on a command line.
+
+With the token the script publishes only when the checkout is the unchanged
+commit of the protected tag `X` of this repository; a trial run has no such
+condition. The GitLab token must belong to a member of every listed project
+(Reporter or higher), because their pipelines are not public.
 
 ## What the job refuses to do
 
