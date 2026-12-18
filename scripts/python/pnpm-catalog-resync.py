@@ -17,7 +17,9 @@ on setting auto-merge) or the merge request has no pipeline at the commit in
 time, the consumer still counts as re-synced: its merge request awaits a
 maintainer. When `ccc-catalog-resync` already carries the commit's tree it is
 not pushed again, so the consumer's pipeline is not restarted. A consumer already in sync gets no commit, and its open re-sync
-merge request, if any, is closed.
+merge request, if any, is closed. An archived consumer is skipped. Opening the
+merge request is retried for a few seconds while GitLab has not yet indexed the
+just-pushed branch.
 
   python3 scripts/python/pnpm-catalog-resync.py [--commit SHA]
 
@@ -25,7 +27,7 @@ The GitLab token (scopes api and write_repository on every consumer) is read
 from CATALOG_RESYNC_TOKEN; without it the script says so and exits 0. The pnpm
 on PATH must be the version docker-bake.hcl's PNPM_VERSION gives the images.
 The summary lists the consumers re-synced and set to auto-merge, those re-synced
-awaiting a maintainer, and those not re-synced (no up-to-date merge request);
+awaiting a maintainer, those skipped as archived, and those not re-synced (no up-to-date merge request);
 exit 1 when that last list is not empty. A failing consumer does not stop the
 others.
 '''
@@ -58,10 +60,12 @@ _IDENTITY = {
 _TIMEOUT = 30
 _PIPELINE_WAIT = 300
 _MERGE_REFUSED = (401, 403)
+_BRANCH_INDEX_WAITS = (1, 2, 4, 8)
 
 _IN_SYNC = "already in sync"
 _AUTO_MERGE = "re-synced and set to auto-merge"
 _AWAITING = "re-synced awaiting a maintainer"
+_ARCHIVED = "skipped: archived"
 
 
 def _ccc_title(ccc_commit: str) -> str:
@@ -133,6 +137,21 @@ def _open_merge_request(gitlab: _GitLab, project_id: int, target: str) -> Option
     return found[0] if found else None
 
 
+def _create_merge_request(gitlab: _GitLab, project_id: int, fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Open the merge request `fields` describes from BRANCH. GitLab answers HTTP 400 "source_branch does not
+    exist" until it has indexed a just-pushed branch, so that answer is retried after each of _BRANCH_INDEX_WAITS."""
+    path = f"/projects/{project_id}/merge_requests"
+    for wait in _BRANCH_INDEX_WAITS:
+        try:
+            return dict(gitlab.call("POST", path, fields))
+        except _HTTPError as error:
+            if error.code != 400 or "source_branch" not in str(error) or "does not exist" not in str(error):
+                raise
+            print(f"{error}; retrying in {wait}s", flush=True)
+            time.sleep(wait)
+    return dict(gitlab.call("POST", path, fields))
+
+
 def _merge_when_pipeline_succeeds(gitlab: _GitLab, project_id: int, iid: int, sha: str) -> Optional[str]:
     """Set merge request `iid` to merge when its pipeline at `sha` succeeds; None once set, otherwise why it
     was not: the merge request has no pipeline at `sha` in time, or the token may not merge (HTTP 401/403).
@@ -167,7 +186,7 @@ def _description(consumer: Consumer, ccc_commit: str) -> str:
 
 
 class _Outcome(NamedTuple):
-    """A processed consumer: `state` is _IN_SYNC, _AUTO_MERGE or _AWAITING; `message` says what was done."""
+    """A processed consumer: `state` is _IN_SYNC, _AUTO_MERGE, _AWAITING or _ARCHIVED; `message` says what was done."""
     state: str
     message: str
 
@@ -181,8 +200,8 @@ def _publish(gitlab: _GitLab, project: Dict[str, Any], consumer: Consumer, sha: 
     if existing:
         request = gitlab.call("PUT", f"/projects/{project_id}/merge_requests/{existing['iid']}", fields)
     else:
-        request = gitlab.call("POST", f"/projects/{project_id}/merge_requests",
-                              {**fields, "source_branch": BRANCH, "target_branch": target, "remove_source_branch": True})
+        request = _create_merge_request(gitlab, project_id, {**fields, "source_branch": BRANCH, "target_branch": target,
+                                                             "remove_source_branch": True})
     url = str(request["web_url"])
     if not consumer.auto_merge:
         reason: Optional[str] = "the project is listed with no-auto-merge"
@@ -205,6 +224,8 @@ def _pushed_with_tree(repo: Path, sha: str) -> Optional[str]:
 
 def _process(gitlab: _GitLab, consumer: Consumer, server_url: str, ccc_commit: str) -> _Outcome:
     project = gitlab.call("GET", f"/projects/{urllib.parse.quote(consumer.project, safe='')}")
+    if project.get("archived"):
+        return _Outcome(_ARCHIVED, "the project is archived, not re-synced; remove it from the consumer list")
     target = project["default_branch"]
     with tempfile.TemporaryDirectory(prefix="ccc-resync-") as work:
         repo = Path(work) / "repo"
@@ -226,7 +247,7 @@ def _process(gitlab: _GitLab, consumer: Consumer, server_url: str, ccc_commit: s
 
 def _resync_all(gitlab: _GitLab, consumers: Sequence[Consumer], server_url: str, ccc_commit: str) -> int:
     """Re-sync each of `consumers` and print the summary; 1 when one got no up-to-date merge request, else 0."""
-    states: Dict[str, List[str]] = {_AUTO_MERGE: [], _AWAITING: [], _IN_SYNC: []}
+    states: Dict[str, List[str]] = {_AUTO_MERGE: [], _AWAITING: [], _IN_SYNC: [], _ARCHIVED: []}
     failed = []
     for consumer in consumers:
         print(f"== {consumer.project}", flush=True)
