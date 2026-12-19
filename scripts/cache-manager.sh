@@ -2,7 +2,8 @@
 #
 # cache-manager.sh - Centralized CI cache manager with NFS backing
 #
-# Provides cross-builder cache sharing using NFS with LRU eviction.
+# Provides cross-builder cache sharing with LRU eviction. Each runner trust tier has its own
+# store, mounted at /nfs/ci-cache (docs/cache-manager.md, "Architecture"); tiers never share tars.
 # Designed for HAF replay caches and downstream project caches.
 #
 # Usage:
@@ -95,9 +96,9 @@ LRU_DIR="${CACHE_NFS_PATH%/}/.lru"
 LRU_INDEX="${LRU_DIR}/index"
 GLOBAL_LOCK="${LRU_DIR}/global_lock"
 
-# Created by an operator in the root of the shared store on the NFS server. A cache path on
-# local storage without it may be a builder's own directory (e.g. the leftover mountpoint of
-# a builder taken off the share), whose caches no other builder sees.
+# Created by an operator in the root of each trust tier's store, on the host that holds it.
+# A cache path on local storage without it may be a builder's own stray directory (e.g. a
+# leftover mountpoint), whose caches no other builder of its tier sees.
 _SHARED_STORE_MARKER=".shared_cache_root"
 
 # Shared block_log locations (used when blockchain excluded from cache)
@@ -310,11 +311,13 @@ _cleanup_stale_locks() {
     if [[ $cleaned -gt 0 ]]; then _log "Cleaned up $cleaned stale lock files"; fi
 }
 
-# Check if running on the NFS host (where NFS path is local, not a mount)
-# On NFS host: /nfs/ci-cache is a symlink to /storage1/ci-cache (local storage)
+# Check if running on the host that holds the store (where NFS path is local, not a mount).
+# There is one such host per trust tier: the untrusted store's NFS server, where
+# /nfs/ci-cache is a symlink to /storage1/ci-cache, and the trusted builder, whose runner
+# bind-mounts /storage1/ci-cache-trusted at /nfs/ci-cache.
 # On clients: /nfs/ci-cache is an NFS mount point
 #
-# Inside Docker containers on the NFS host, the symlink is replaced by a bind
+# Inside Docker containers on a store host, the symlink is replaced by a bind
 # mount (e.g. /storage1/ci-cache:/nfs/ci-cache), so the symlink and mountpoint
 # checks both fail. We fall back to checking the filesystem type: on a real NFS
 # client the path is "nfs"/"nfs4", while on the NFS host (even inside Docker)
@@ -355,10 +358,10 @@ _nfs_available() {
     [[ -d "$CACHE_NFS_PATH" ]] && mountpoint -q "$CACHE_NFS_PATH" 2>/dev/null
 }
 
-# Warn (regardless of CACHE_QUIET) when the local-storage cache path is not marked as the shared store
+# Warn (regardless of CACHE_QUIET) when the local-storage cache path is not marked as its tier's store
 _warn_if_unmarked_nfs_host() {
     [[ -f "${CACHE_NFS_PATH}/${_SHARED_STORE_MARKER}" ]] && return 0
-    _warn "${CACHE_NFS_PATH} is local storage, not an NFS mount, and has no ${_SHARED_STORE_MARKER}: using it as the NFS host's shared cache. If $(hostname) is not the NFS server, caches stored here are NOT shared with other builders. On the NFS server create the marker (touch <cache root>/${_SHARED_STORE_MARKER}); on a builder without the share, do not provide ${CACHE_NFS_PATH} to jobs."
+    _warn "${CACHE_NFS_PATH} is local storage, not an NFS mount, and has no ${_SHARED_STORE_MARKER}: using it as this trust tier's store. If it is not the tier's one store (docs/cache-manager.md, "Architecture"), caches stored here are NOT shared with other builders. On the host holding the tier's store create the marker (touch <cache root>/${_SHARED_STORE_MARKER}); give a builder that does not reach its tier's store no ${CACHE_NFS_PATH}."
 }
 
 # Get paths for a cache entry
@@ -393,7 +396,7 @@ _update_lru() {
     # Without the share there is nothing to index, and mkdir -p would create CACHE_NFS_PATH itself
     _nfs_available || return 0
     if ! _ensure_cache_dir "$LRU_DIR"; then
-        _error "LRU index not updated for ${entry}: ${LRU_DIR} must exist and be world-writable. As root on the NFS server create it (install -d -m 777 <cache root>/.lru) or give uid $(id -u) write access to the cache root ${CACHE_NFS_PATH}"
+        _error "LRU index not updated for ${entry}: ${LRU_DIR} must exist and be world-writable. As root on the host holding the store create it (install -d -m 777 <cache root>/.lru) or give uid $(id -u) write access to the cache root ${CACHE_NFS_PATH}"
         return 1
     fi
 
