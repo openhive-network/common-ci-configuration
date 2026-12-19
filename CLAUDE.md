@@ -147,7 +147,7 @@ This applies to AIDEV workflows too: a change that bumps such a tag leaves the t
 
 Jobs run on builders `hive-builder-5` through `hive-builder-11`. Key paths:
 - `/cache/` - Local SSD cache (tar files)
-- `/nfs/ci-cache/` - Shared NFS cache (hive-builder-10 is the NFS server)
+- `/nfs/ci-cache/` - Cache store of the job's trust tier: untrusted on hive-builder-9 (NFS-exported to hive-builder-10), trusted on hive-builder-8 (`docs/cache-manager.md`)
 - `/blockchain/block_log_5m/` - Static 5M block test data (read-only, don't copy)
 
 ## Runner Trust Routing
