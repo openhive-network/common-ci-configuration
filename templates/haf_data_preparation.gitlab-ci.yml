@@ -214,7 +214,7 @@ variables:
           NFS_TAR="${CACHE_NFS_PATH}/${HAF_CACHE_TYPE}/${CACHE_KEY}.tar"
           if [[ -x "$CACHE_MANAGER" ]] && [[ -z "${FILTERED_CACHE_KEY:-}" ]] && [[ ! -f "$NFS_TAR" ]]; then
             echo "Local cache exists but NFS cache missing - pushing to NFS for cross-builder jobs"
-            "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "Warning: Failed to push to NFS cache"
+            "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
           fi
         fi
       else
@@ -266,7 +266,7 @@ variables:
 
         # Push to NFS cache for future use (skip if job uses custom cache key)
         if [[ -x "$CACHE_MANAGER" ]] && [[ -z "${FILTERED_CACHE_KEY:-}" ]]; then
-          "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "Warning: Failed to push to NFS cache"
+          "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
         elif [[ -n "${FILTERED_CACHE_KEY:-}" ]]; then
           echo "Skipping main HAF cache push (job uses FILTERED_CACHE_KEY)"
         fi
@@ -467,7 +467,7 @@ variables:
           NFS_TAR="${CACHE_NFS_PATH}/hive/${CACHE_KEY}.tar"
           if [[ -x "$CACHE_MANAGER" ]] && [[ ! -f "$NFS_TAR" ]]; then
             echo "Local cache exists but NFS cache missing - pushing to NFS for cross-builder jobs"
-            "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "Warning: Failed to push to NFS cache"
+            "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
           fi
         fi
       else
@@ -499,7 +499,7 @@ variables:
 
         # Push to NFS cache for future use
         if [[ -x "$CACHE_MANAGER" ]]; then
-          "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "Warning: Failed to push to NFS cache"
+          "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
         fi
       fi
     - |
