@@ -1158,8 +1158,13 @@ include:
         # The --copy-from flag makes put acquire an exclusive lock before copying,
         # preventing race conditions when multiple jobs save to the same cache
         echo "Saving sync data to local cache and NFS: ${APP_SYNC_CACHE_TYPE}/${EFFECTIVE_CACHE_KEY}"
-        if CACHE_HANDLING=haf "$CACHE_MANAGER" put "${APP_SYNC_CACHE_TYPE}" "${EFFECTIVE_CACHE_KEY}" "${LOCAL_APP_CACHE}" \
-            --copy-from "${DATADIR}" --shm-dir "${SHM_DIR}"; then
+        PUT_STATUS=0
+        CACHE_HANDLING=haf "$CACHE_MANAGER" put "${APP_SYNC_CACHE_TYPE}" "${EFFECTIVE_CACHE_KEY}" "${LOCAL_APP_CACHE}" \
+            --copy-from "${DATADIR}" --shm-dir "${SHM_DIR}" || PUT_STATUS=$?
+        if [[ $PUT_STATUS -eq 3 ]]; then
+          echo "WARNING: cache saved but not LRU-indexed (cache-manager put exited 3); see its ERROR lines above"
+        fi
+        if [[ $PUT_STATUS -eq 0 || $PUT_STATUS -eq 3 ]]; then
           echo "Successfully saved cache"
           ls -lah "${LOCAL_APP_CACHE}" || true
           ls -lah "${LOCAL_APP_CACHE}/datadir" || true

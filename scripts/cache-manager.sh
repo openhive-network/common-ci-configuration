@@ -38,6 +38,10 @@
 #                            (the first of it, SHARED_BLOCK_LOG_DIR and /blockchain/block_log_5m
 #                            that holds block_log* files)
 #
+# Exit status of put: 0 cache stored (or already present), 3 the tar was stored but the LRU
+# index could not be updated (the cache is usable, eviction does not know it was used),
+# any other non-zero value the cache was not stored or not pushed to NFS.
+#
 # Exit status of get: 0 cache ready at <local-dest>, 2 another job's extraction into
 # <local-dest> was still running after CACHE_EXTRACT_LOCK_TIMEOUT (not a miss: do not
 # rebuild into <local-dest>), any other non-zero value a miss or failure.
@@ -85,6 +89,17 @@ CACHE_EXTRACT_LOCK_TIMEOUT="${CACHE_EXTRACT_LOCK_TIMEOUT:-3600}"
 CACHE_STALE_LOCK_MINUTES="${CACHE_STALE_LOCK_MINUTES:-10}"  # Break locks older than this (writes take ~10s)
 CACHE_QUIET="${CACHE_QUIET:-false}"
 
+# The LRU index and its lock live in their own world-writable directory: jobs run as
+# non-root UIDs and cannot create files in a root-owned cache root.
+LRU_DIR="${CACHE_NFS_PATH%/}/.lru"
+LRU_INDEX="${LRU_DIR}/index"
+GLOBAL_LOCK="${LRU_DIR}/global_lock"
+
+# Created by an operator in the root of the shared store on the NFS server. A cache path on
+# local storage without it may be a builder's own directory (e.g. the leftover mountpoint of
+# a builder taken off the share), whose caches no other builder sees.
+_SHARED_STORE_MARKER=".shared_cache_root"
+
 # Shared block_log locations (used when blockchain excluded from cache)
 SHARED_BLOCK_LOG_LOCAL="${SHARED_BLOCK_LOG_LOCAL:-/blockchain/block_log_5m}"
 SHARED_BLOCK_LOG_NFS="${SHARED_BLOCK_LOG_NFS:-/nfs/ci-cache/hive/blockchain/block_log_5m}"
@@ -97,6 +112,7 @@ CACHE_COMPLETION_MARKER=".extraction_complete"
 _EXTRACTION_STARTED_MARKER=".extraction_started"
 
 EXIT_EXTRACTION_IN_PROGRESS=2
+EXIT_STORED_NOT_INDEXED=3
 _LOCK_WAIT_TIMED_OUT=75
 
 # Per-run state of a cache directory that must not travel inside a cache tar:
@@ -113,6 +129,10 @@ _log() {
 
 _error() {
     echo "[cache-manager] ERROR: $1" >&2
+}
+
+_warn() {
+    echo "[cache-manager] WARNING: $1" >&2
 }
 
 # Check if an extraction is complete (has completion marker)
@@ -335,6 +355,12 @@ _nfs_available() {
     [[ -d "$CACHE_NFS_PATH" ]] && mountpoint -q "$CACHE_NFS_PATH" 2>/dev/null
 }
 
+# Warn (regardless of CACHE_QUIET) when the local-storage cache path is not marked as the shared store
+_warn_if_unmarked_nfs_host() {
+    [[ -f "${CACHE_NFS_PATH}/${_SHARED_STORE_MARKER}" ]] && return 0
+    _warn "${CACHE_NFS_PATH} is local storage, not an NFS mount, and has no ${_SHARED_STORE_MARKER}: using it as the NFS host's shared cache. If $(hostname) is not the NFS server, caches stored here are NOT shared with other builders. On the NFS server create the marker (touch <cache root>/${_SHARED_STORE_MARKER}); on a builder without the share, do not provide ${CACHE_NFS_PATH} to jobs."
+}
+
 # Get paths for a cache entry
 _get_paths() {
     local cache_type="$1"
@@ -353,20 +379,27 @@ _get_paths() {
     fi
 
     METADATA_FILE="${NFS_CACHE_DIR}/.metadata"
-    LRU_INDEX="${CACHE_NFS_PATH}/.lru_index"
-    GLOBAL_LOCK="${CACHE_NFS_PATH}/.global_lock"
 }
 
 # Update LRU index with access timestamp
+# Returns 1, after reporting why, when the index cannot be updated: LRU_DIR cannot be created
+# or made world-writable, or the global lock cannot be taken within 30s.
 _update_lru() {
     local cache_type="$1"
     local cache_key="$2"
     local timestamp=$(date +%s)
     local entry="${cache_type}/${cache_key}"
 
+    # Without the share there is nothing to index, and mkdir -p would create CACHE_NFS_PATH itself
+    _nfs_available || return 0
+    if ! _ensure_cache_dir "$LRU_DIR"; then
+        _error "LRU index not updated for ${entry}: ${LRU_DIR} must exist and be world-writable. As root on the NFS server create it (install -d -m 777 <cache root>/.lru) or give uid $(id -u) write access to the cache root ${CACHE_NFS_PATH}"
+        return 1
+    fi
+
     # Acquire global lock for index update
     _touch_lock "$GLOBAL_LOCK"
-    _flock_with_timeout 30 -x "$GLOBAL_LOCK" -c "
+    if ! _flock_with_timeout 30 -x "$GLOBAL_LOCK" -c "
         # Create or update LRU index (simple format: timestamp|path per line)
         if [ -f '$LRU_INDEX' ]; then
             # Remove old entry and add new one
@@ -376,7 +409,10 @@ _update_lru() {
         else
             echo '${timestamp}|${entry}' > '$LRU_INDEX'
         fi
-    " || _error "Failed to acquire global lock for LRU update"
+    "; then
+        _error "LRU index not updated for ${entry}: cannot take the global lock ${GLOBAL_LOCK}"
+        return 1
+    fi
 }
 
 # Write metadata for a cache entry
@@ -908,6 +944,7 @@ cmd_get() {
 
     local is_nfs_host=false
     _is_nfs_host && is_nfs_host=true
+    if [[ "$is_nfs_host" == "true" ]]; then _warn_if_unmarked_nfs_host; fi
 
     # 1. Ensure we have a local tar file (copy from NFS if needed)
     # Always extract from local for faster I/O
@@ -1050,7 +1087,8 @@ cmd_get() {
     fi
 
     _log "Cache extraction complete and verified"
-    _update_lru "$cache_type" "$cache_key"
+    # A failure is reported by _update_lru; the extracted cache is usable regardless
+    _update_lru "$cache_type" "$cache_key" || true
     return 0
 }
 
@@ -1219,10 +1257,11 @@ cmd_put() {
 
     # On NFS host, storage is local so no network I/O, but we still use tar format
     if [[ "$is_nfs_host" == "true" ]]; then
+        _warn_if_unmarked_nfs_host
         # Check if already exists
         if [[ -f "$NFS_TAR_FILE" ]]; then
             _log "Cache already exists on NFS host, updating timestamp"
-            _update_lru "$cache_type" "$cache_key"
+            _update_lru "$cache_type" "$cache_key" || return "$EXIT_STORED_NOT_INDEXED"
             return 0
         fi
 
@@ -1253,10 +1292,11 @@ cmd_put() {
         # Write metadata
         _ensure_cache_dir "$NFS_CACHE_DIR"
         _write_metadata "$cache_type" "$cache_key" "$local_source"
-        _update_lru "$cache_type" "$cache_key"
-        _log "Cache stored successfully on NFS host"
+        local lru_status=0
+        _update_lru "$cache_type" "$cache_key" || lru_status=$EXIT_STORED_NOT_INDEXED
+        _log "Cache stored successfully on NFS host: $NFS_TAR_FILE"
         _maybe_cleanup &
-        return 0
+        return "$lru_status"
     fi
 
     # NFS client path: create local tar first, then push to NFS
@@ -1269,14 +1309,7 @@ cmd_put() {
             mkdir -p "$(dirname "$LOCAL_TAR_FILE")"
             cp "$NFS_TAR_FILE" "$LOCAL_TAR_FILE" 2>/dev/null || true
         fi
-        _update_lru "$cache_type" "$cache_key"
-        return 0
-    fi
-
-    # Defense-in-depth: check if local tar already exists (concurrent job may have created it)
-    if [[ -f "$LOCAL_TAR_FILE" ]]; then
-        _log "Local cache already exists: $LOCAL_TAR_FILE"
-        _update_lru "$cache_type" "$cache_key"
+        _update_lru "$cache_type" "$cache_key" || return "$EXIT_STORED_NOT_INDEXED"
         return 0
     fi
 
@@ -1289,6 +1322,7 @@ cmd_put() {
     # Step 1: Create local tar with exclusive lock to prevent race conditions
     # Race condition: two concurrent jobs can both pass the above check, then collide
     # on the .tmp file. Solution: use flock with double-check inside the lock.
+    # An existing local tar (an earlier put whose NFS push failed) is still pushed in step 2.
     _log "Creating local cache: $LOCAL_TAR_FILE"
     mkdir -p "$(dirname "$LOCAL_TAR_FILE")"
 
@@ -1300,7 +1334,7 @@ cmd_put() {
     if ! _flock_with_timeout 600 -x "$tar_lock" -c "
         # Double-check inside lock: another job may have finished while we waited
         if [ -f '$LOCAL_TAR_FILE' ]; then
-            echo '[cache-manager] Cache created by concurrent job while waiting for lock' >&2
+            echo '[cache-manager] Local cache already exists: $LOCAL_TAR_FILE' >&2
             exit 0
         fi
 
@@ -1335,6 +1369,7 @@ cmd_put() {
     # Note: _check_stale_lock returns 1 if not stale, which would trigger errexit
     _check_stale_lock "$NFS_TAR_LOCK" || true
 
+    local lru_status=0
     local lock_start_time=$(date +%s.%N)
     _log "Pushing to NFS: $NFS_TAR_FILE"
 
@@ -1377,15 +1412,15 @@ LOCKINFO
         _ensure_cache_dir "$(dirname "$TAR_METADATA")"
         _write_metadata "$cache_type" "$cache_key" "$local_source"
         mv "$METADATA_FILE" "$TAR_METADATA" 2>/dev/null || true
-        _update_lru "$cache_type" "$cache_key"
+        _update_lru "$cache_type" "$cache_key" || lru_status=$EXIT_STORED_NOT_INDEXED
     fi
 
-    _log "Cache stored successfully"
+    _log "Cache stored successfully: $NFS_TAR_FILE"
 
     # Trigger async cleanup check
     _maybe_cleanup &
 
-    return 0
+    return "$lru_status"
 }
 
 # CLEANUP: Remove old caches using LRU eviction
@@ -1425,7 +1460,7 @@ cmd_cleanup() {
     local max_size_bytes=$((max_size_gb * 1024 * 1024 * 1024))
     local cutoff_timestamp=$(($(date +%s) - max_age_days * 86400))
 
-    local lru_index="${CACHE_NFS_PATH}/.lru_index"
+    local lru_index="$LRU_INDEX"
 
     # Calculate current total size
     # Resolve symlinks - du on a symlink returns symlink size, not target size
@@ -1492,7 +1527,7 @@ cmd_cleanup() {
             removed=$((removed + 1))
 
             # Remove from LRU index (with locking to prevent race with _update_lru)
-            local global_lock="${CACHE_NFS_PATH}/.global_lock"
+            local global_lock="$GLOBAL_LOCK"
             _touch_lock "$global_lock"
             _flock_with_timeout 30 -x "$global_lock" -c "
                 if [ -f '$lru_index' ]; then
@@ -1991,7 +2026,7 @@ cmd_status() {
     echo "NFS Host:       $(_is_nfs_host && echo "YES (local storage)" || echo "NO (NFS client)")"
     echo ""
 
-    local lru_index="${CACHE_NFS_PATH}/.lru_index"
+    local lru_index="$LRU_INDEX"
 
     if _nfs_available; then
         echo "NFS Status:   AVAILABLE"
