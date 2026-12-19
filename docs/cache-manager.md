@@ -18,20 +18,22 @@ The cache-manager provides a shared caching layer for CI jobs across multiple bu
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         NFS Server                               │
-│                    (hive-builder-10)                             │
+│                    (hive-builder-9)                              │
 │  /storage1/ci-cache/  ←──symlink── /nfs/ci-cache/               │
+│     ├── .shared_cache_root   (operator-created marker)          │
 │     ├── hive/                                                    │
 │     │   └── <commit-sha>.tar                                    │
 │     ├── haf/                                                     │
 │     │   └── <commit-sha>.tar                                    │
-│     ├── .lru_index                                               │
-│     └── .global_lock                                             │
+│     └── .lru/              (777, see "Cache root ownership")     │
+│         ├── index                                                │
+│         └── global_lock                                          │
 └─────────────────────────────────────────────────────────────────┘
                               │
                          NFS mount
                               │
 ┌─────────────────────────────┼─────────────────────────────────┐
-│  hive-builder-8             │           hive-builder-9        │
+│  hive-builder-10            │           hive-builder-...      │
 │  /nfs/ci-cache/ (mount)     │    /nfs/ci-cache/ (mount)       │
 │  /cache/ (local SSD)        │    /cache/ (local SSD)          │
 │     └── hive_<sha>.tar      │       └── haf_<sha>.tar         │
@@ -49,8 +51,24 @@ Local caches are stored as tar files, not directories. This ensures:
 
 The script automatically detects whether it's running on the NFS server or a client:
 
-- **NFS Host** (hive-builder-10): `/nfs/ci-cache` is a symlink to local storage. No network I/O for cache operations.
+- **NFS Host** (hive-builder-9): `/nfs/ci-cache` is a symlink to local storage (or, inside a job container, a bind mount of it). No network I/O for cache operations.
 - **NFS Clients**: `/nfs/ci-cache` is an NFS mount point. Cache reads/writes go over the network.
+
+Any `/nfs/ci-cache` that is local storage rather than an NFS mount is taken for the NFS host. A builder taken off the share (hive-builder-8, the trusted runner, since 2026-12-03) still has the directory, so its jobs store and find tars in a directory no other builder sees. To tell the two apart, the real store carries the marker file `.shared_cache_root`; `get` and `put` on local storage without it print a `[cache-manager] WARNING: ... caches stored here are NOT shared with other builders` line (shown even with `CACHE_QUIET=true`). Create the marker on the NFS server (see "Cache root ownership"); on a builder without the share, do not provide `/nfs/ci-cache` to jobs, and they cache in `/cache` only (`NFS not available, cached locally only`).
+
+### Cache root ownership
+
+Jobs run as uid 1000 (`syncad` on the host) or root, and neither may need to create files in the cache root itself: the LRU index and its lock live in `.lru/`, which `put` and `get` create world-writable (777) when the root allows it. If the root is not writable by the job user and `.lru/` does not exist, every LRU update fails with `[cache-manager] ERROR: LRU index not updated for <type>/<key>: /nfs/ci-cache/.lru must exist and be world-writable ...` and `put` exits 3 (see `put`). Cache type directories (`haf/`, `hive/`, ...) are created 777 the same way; a new cache type needs a writable root too.
+
+One-time operator setup on the NFS server (hive-builder-9), as root:
+
+```bash
+chown syncad:users /storage1/ci-cache        # or: chmod 1777 /storage1/ci-cache
+install -d -m 777 /storage1/ci-cache/.lru
+touch /storage1/ci-cache/.shared_cache_root
+```
+
+`.lru_index` and `.global_lock` in the root are the pre-`.lru/` locations and are no longer read; tars indexed only there are evicted by mtime as orphans.
 
 Both NFS host and clients use the same tar archive format for consistency. On the NFS host, tar operations are local I/O (fast), while on clients they go over the network.
 
@@ -97,9 +115,11 @@ Stores a cache entry to NFS as a tar archive.
 **Locking:** Uses exclusive lock (`flock -x`) to prevent concurrent writes.
 
 **Behavior:**
-1. Creates local tar first (always succeeds if disk space available)
-2. Pushes local tar to NFS (if available)
+1. Creates local tar first (always succeeds if disk space available); an existing local tar is reused
+2. Pushes local tar to NFS (if available), also when the local tar already existed (an earlier push failed)
 3. If NFS unavailable or push fails, local cache still exists
+
+**Exit status:** `0` stored or already present; `3` the tar was stored but the LRU index could not be updated (`[cache-manager] ERROR: LRU index not updated ...` says why, see "Cache root ownership"); any other non-zero value: not stored or not pushed to NFS. The `prepare_*_data` templates print `WARNING: cache-manager put exited <n> ...` and continue on any failure; `.haf_app_sync_save_cache` warns on `3` and fails on the others.
 
 This "local-first" approach ensures the builder always has a local cache after PUT, avoiding NFS fetch if the next job lands on the same builder.
 
@@ -183,7 +203,7 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 | Lock | File | Mode | Purpose |
 |------|------|------|---------|
 | Tar lock | `<cache>.tar.lock` | Exclusive (`-x`) for PUT, Shared (`-s`) for GET | Serialize tar archive access |
-| Global lock | `.global_lock` | Exclusive | LRU index updates |
+| Global lock | `.lru/global_lock` | Exclusive | LRU index (`.lru/index`) updates |
 
 ### Lock Holder Info
 
@@ -389,6 +409,7 @@ Tar archives are used instead of directories because writing a single large file
 1. Check if tar exists: `ls -la /nfs/ci-cache/<type>/<key>.tar`
 2. Check lock status: `flock -n <lockfile> -c "echo unlocked" || echo "locked"`
 3. Check NFS mount: `mountpoint /nfs/ci-cache`
+4. Check the job ran on a builder with the share: a `WARNING: ... NOT shared with other builders` line means the tar went to that builder's own directory
 
 ### Incomplete Caches
 
