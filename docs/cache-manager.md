@@ -137,7 +137,7 @@ Stores a cache entry to NFS as a tar archive.
 2. Pushes local tar to NFS (if available), also when the local tar already existed (an earlier push failed)
 3. If NFS unavailable or push fails, local cache still exists
 
-**Exit status:** `0` stored or already present; `3` the tar was stored but the LRU index could not be updated (`[cache-manager] ERROR: LRU index not updated ...` says why, see "Cache root ownership"); any other non-zero value: not stored or not pushed to NFS. The `prepare_*_data` templates print `WARNING: cache-manager put exited <n> ...` and continue on any failure; `.haf_app_sync_save_cache` warns on `3` and fails on the others.
+**Exit status:** `0` stored or already present; `3` the tar was stored but the LRU index could not be updated (`[cache-manager] ERROR: LRU index not updated ...` says why, see "Cache root ownership"); any other non-zero value: not stored, or not pushed to the tier's store at `/nfs/ci-cache` (NFS on a client, local storage on the store's host). The `prepare_*_data` templates print `WARNING: cache-manager put exited <n> ...` and continue on any failure; `.haf_app_sync_save_cache` warns on `3` and fails on the others.
 
 This "local-first" approach ensures the builder always has a local cache after PUT, avoiding NFS fetch if the next job lands on the same builder.
 
