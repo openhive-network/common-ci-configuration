@@ -22,7 +22,8 @@ For every package, in the order of the list:
      hold a file of the same name with another sha256.
 
 Every check of every package runs before the first upload; one failure uploads
-nothing.
+nothing. Before them: the tag X of this repository must name a commit of its
+default branch.
 
 Inputs, all from the environment:
   CI_COMMIT_TAG       the release
@@ -279,8 +280,11 @@ class GitLab:
     def __init__(self, http: Http, api_url: str, headers: Mapping[str, str]) -> None:
         self._http, self._api, self._headers = http, api_url.rstrip("/"), dict(headers)
 
-    def _get(self, path: str, what: str) -> Optional[bytes]:
+    def _get(self, path: str, what: str, public: bool = False) -> Optional[bytes]:
         response = self._http.get(self._api + path, self._headers)
+        if public and self._headers and response.status in (401, 403):
+            # GitLab takes a job token on some endpoints only; what a public project shows everyone is asked without one
+            response = self._http.get(self._api + path, {})
         # GitLab also answers 404 for a project the token may not see: that is not "no such tag"
         if response.status == 404 and "Project Not Found" not in _message(response):
             return None
@@ -288,10 +292,10 @@ class GitLab:
             raise PublishError(f"cannot read {what}: HTTP {response.status} {_message(response)} (see 'Required settings' in {DOCS})")
         return response.body
 
-    def _list(self, path: str, what: str) -> List[Dict[str, Any]]:
+    def _list(self, path: str, what: str, public: bool = False) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for page in range(1, _MAX_PAGES + 1):
-            body = self._get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", what)
+            body = self._get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", what, public)
             chunk = _json(body, what) if body else []
             items += chunk
             if len(chunk) < 100:
@@ -311,6 +315,21 @@ class GitLab:
         what = f"tag {name} of {project}"
         body = self._get(f"{self._project(project)}/repository/tags/{urllib.parse.quote(name, safe='')}", what)
         return _json(body, what) if body else None
+
+    def default_branch(self, project: str) -> str:
+        """The name of the default branch of `project`."""
+        what = f"project {project}"
+        body = self._get(self._project(project), what, public=True)
+        name = _json(body, what).get("default_branch") if body else None
+        if not name:
+            raise PublishError(f"cannot read the default branch of {project}")
+        return str(name)
+
+    def branches_with(self, project: str, commit: str) -> List[str]:
+        """The names of the branches of `project` that contain `commit`."""
+        what = f"the branches with commit {commit[:8]} of {project}"
+        found = self._list(f"{self._project(project)}/repository/commits/{commit}/refs?type=branch", what, public=True)
+        return [str(one["name"]) for one in found]
 
     def pipelines(self, project: str, ref: str) -> List[Dict[str, Any]]:
         """The pipelines of `project` whose ref is named `ref` (a tag or a branch of that name), newest first."""
@@ -614,6 +633,18 @@ def _require_upload_context(token: str, environment: Mapping[str, str], gitlab: 
                            f"this checkout is at {checkout[:8] or 'an unknown commit'}")
 
 
+def _require_release_on_default_branch(gitlab: GitLab, environment: Mapping[str, str], release: str) -> None:
+    """The release tag of this repository names a commit of the default branch: the script and the list were reviewed there."""
+    this = environment.get("CI_PROJECT_PATH", "").strip()
+    tag = gitlab.tag(this, release) if this else None
+    if tag is None:
+        return  # a trial run outside a job, for a release this repository has no tag of yet
+    commit, default = tag["commit"]["id"], gitlab.default_branch(this)
+    if default not in gitlab.branches_with(this, commit):
+        raise PublishError(f"tag {release} of this repository names commit {commit[:8]}, which is not in the default branch {default}: "
+                           f"the release tag belongs on a commit of {default}")
+
+
 def _publish(environment: Mapping[str, str], services: Services, packages_file: Path, work: Path) -> int:
     token = environment.get(TOKEN_VARIABLE, "").strip()
     packages = load_packages(packages_file)
@@ -622,6 +653,7 @@ def _publish(environment: Mapping[str, str], services: Services, packages_file: 
         raise PublishError("CI_COMMIT_TAG is not set: the release is the tag of this repository the job runs on")
     if token:
         _require_upload_context(token, environment, services.gitlab, release)
+    _require_release_on_default_branch(services.gitlab, environment, release)
     print(f"Release {release}: {'publishing to ' + PYPI_HOST if token else 'trial run, nothing will be uploaded'}.", flush=True)
     plans = [plan_package(services, package, release, work) for package in packages]
     if any(plan.errors for plan in plans):

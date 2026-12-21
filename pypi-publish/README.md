@@ -88,7 +88,7 @@ read -rs GITLAB_TOKEN && export GITLAB_TOKEN    # personal access token, read_ap
 
 publish() {
   docker run --rm -e GITLAB_TOKEN -e PUBLISH_PYPI_TOKEN -v "$PWD":/ccc -w /ccc \
-    registry.gitlab.syncad.com/hive/common-ci-configuration/python-test-tools:develop \
+    registry.gitlab.syncad.com/hive/common-ci-configuration/python-test-tools:develop@sha256:e5aaa4011558743454a72f7ea7ad4ccfc8c5e5fb957f8c4b5057dc980714d68c \
     scripts/bash/pypi-publish.sh 1.28.10
 }
 
@@ -98,6 +98,9 @@ read -rs PUBLISH_PYPI_TOKEN && export PUBLISH_PYPI_TOKEN
 publish                                    # publishes
 unset PUBLISH_PYPI_TOKEN                   # and revoke the token on pypi.org
 ```
+
+The image is named by its digest, the one the job runs in: the tag `develop`
+moves, and can be pushed again by anyone who may push to this registry.
 
 `read -rs` keeps both tokens out of the shell history, and `-e NAME` without a
 value hands them to the container without putting them on a command line.
@@ -112,6 +115,8 @@ condition. The GitLab token must belong to a member of every listed project
 Every check of every package runs before the first upload; one failure uploads
 nothing. The job stops when:
 
+- the tag `X` of this repository names a commit that is not in `develop`, the
+  default branch;
 - a project has neither tag `X` nor `ccc-alias-X`, or the tag is not protected;
 - the commit of an alias carries no other protected tag, or more than one;
 - a listed job is missing from the version tag's pipeline, did not succeed, or

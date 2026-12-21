@@ -87,6 +87,7 @@ class FakeGitLab:
         self.pipeline_jobs: Dict[int, List[Dict[str, Any]]] = {}
         self.job_artifacts: Dict[int, bytes] = {}
         self.downloads: List[int] = []
+        self.branches: Dict[str, List[str]] = {}  # commit -> branches; a commit not listed is in the default branch
         self._next = 100
 
     def _number(self) -> int:
@@ -120,6 +121,14 @@ class FakeGitLab:
 
     def tag(self, project: str, name: str) -> Optional[Dict[str, Any]]:
         return next((tag for tag in self.project_tags.get(project, []) if tag["name"] == name), None)
+
+    def default_branch(self, project: str) -> str:
+        del project
+        return "develop"
+
+    def branches_with(self, project: str, commit: str) -> List[str]:
+        del project
+        return self.branches.get(commit, ["develop", "some/branch"])
 
     def pipelines(self, project: str, ref: str) -> List[Dict[str, Any]]:
         # like GitLab's list: no `tag` field, and a branch of the same name is listed too
@@ -782,6 +791,48 @@ def test_a_trial_run_outside_a_job_needs_no_tag_here_and_says_how_to_publish_by_
     assert "Retry job with modified values" not in output
 
 
+@pytest.mark.parametrize("environment", [
+    {**TRIAL, "CI_PROJECT_PATH": THIS},
+    {**PUBLISHING, "CI_PROJECT_PATH": THIS},
+    BY_HAND,
+], ids=["trial in the job", "publishing in the job", "publishing by hand"])
+def test_a_release_tag_outside_the_default_branch_stops_the_run_before_any_check(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], environment: Dict[str, str]) -> None:
+    gitlab = _world_with_this_tag()
+    gitlab.branches[BY_HAND["CI_COMMIT_SHA"]] = ["main", "someone/work"]
+    code, uploader = _run(gitlab, tmp_path, environment)
+    output = capsys.readouterr().out
+    assert code == 1 and uploader.uploaded == [] and gitlab.downloads == []
+    assert f"tag {RELEASE} of this repository names commit {BY_HAND['CI_COMMIT_SHA'][:8]}, which is not in the default branch develop" in output
+
+
+def test_a_release_tag_on_the_default_branch_passes_in_the_job(tmp_path: Path) -> None:
+    code, uploader = _run(_world_with_this_tag(), tmp_path, {**PUBLISHING, "CI_PROJECT_PATH": THIS})
+    assert code == 0 and len(uploader.uploaded) == 3
+
+
+def test_what_everyone_may_read_of_this_repository_is_asked_again_without_a_refused_job_token() -> None:
+    api = "https://gitlab.example/api/v4"
+    project, refs = f"{api}/projects/hive%2Fthis", f"{api}/projects/hive%2Fthis/repository/commits/abc/refs?type=branch&per_page=100&page=1"
+
+    class JobTokenRefused(FakeHttp):
+        def get(self, url: str, headers: Optional[Dict[str, str]] = None, limit: int = 0) -> Any:
+            if headers and url in (project, refs):
+                self.requests.append((url, dict(headers)))
+                return publish.Response(403, b'{"message": "403 Forbidden"}')
+            return super().get(url, headers, limit)
+
+    http = JobTokenRefused({project: (200, b'{"default_branch": "develop"}'), refs: (200, b'[{"type": "branch", "name": "develop"}]'),
+                            f"{api}/projects/hive%2Fthis/jobs/9/artifacts": (403, b'{"message": "403 Forbidden"}')})
+    gitlab = publish.GitLab(http, api, {"JOB-TOKEN": "job-token"})
+    assert gitlab.default_branch("hive/this") == "develop" and gitlab.branches_with("hive/this", "abc") == ["develop"]
+    assert [headers for url, headers in http.requests if url == project] == [{"JOB-TOKEN": "job-token"}, {}]
+    # everything else keeps failing with the token: artifacts are not public
+    with pytest.raises(publish.PublishError, match="HTTP 403"):
+        gitlab.artifacts("hive/this", 9)
+    assert [headers for url, headers in http.requests if url.endswith("/artifacts")] == [{"JOB-TOKEN": "job-token"}]
+
+
 def test_uv_gets_the_token_through_its_environment_never_on_the_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: Dict[str, Any] = {}
 
@@ -1084,6 +1135,9 @@ def test_the_job_exists_only_on_a_protected_tag_is_manual_and_takes_its_token_wh
     assert "when" not in job and job["interruptible"] is False and job["retry"] == 0 and job["resource_group"] == "publish_pypi"
     assert job["needs"] == [], "no job hands this one variables through a dotenv report"
     assert "PUBLISH_PYPI_TOKEN" in job["manual_confirmation"]
+    # the image that gets the token is named by digest, and publishing by hand names the same one
+    assert re.fullmatch(r"registry\.gitlab\.syncad\.com/hive/common-ci-configuration/python-test-tools:develop@sha256:[0-9a-f]{64}", job["image"])
+    assert job["image"] in (ROOT / "pypi-publish" / "README.md").read_text()
     # one call; a before_script would be a second place that has to be repeated when publishing by hand
     assert job["script"] == ["scripts/bash/pypi-publish.sh"] and "before_script" not in job
     # the token is a variable of the manual job: no pipeline-level variable, no default

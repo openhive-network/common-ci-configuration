@@ -100,6 +100,10 @@ check.
 All of them run for all packages before the first upload. One failure means
 nothing is uploaded.
 
+Before the packages: the tag `X` of this repository must name a commit that is
+in the default branch (`develop`), where the script and the package list were
+reviewed. A tag on any other commit stops the run, trial run included.
+
 1. The project has the protected tag `X`, or a protected `ccc-alias-X` whose
    commit carries exactly one other protected tag. The version tag's name is a
    version (PEP 440).
@@ -211,7 +215,8 @@ project or package names; the list is the only place.
   matches the release names, for example `1.*` (it matches `1.28.10` and
   `1.28.10-rc0`), *Allowed to create*: Maintainers. Whoever may create the tag
   may run the job, and nobody else.
-- **Tag a commit of `develop`.** A tag pipeline of this project also evaluates
+- **Tag a commit of `develop`.** The script refuses a release tag whose commit
+  is not in the default branch. A tag pipeline of this project also evaluates
   the image build rules, which compare the tagged commit with `develop`. For a
   commit in the history of `develop` nothing differs and no image is built: the
   pipeline has the lint jobs, `psql_image_test`, the manual
@@ -219,17 +224,21 @@ project or package names; the list is the only place.
   `develop` (the tags on `main` did this) builds every image whose sources
   differ from `develop`.
 - The job runs on the trusted runners (`$RUNNER_TRUST` is `trusted` on a
-  protected tag, `docs/runner-trust.md`), in the `python-test-tools` image, and
-  installs `uv` from PyPI at the version and sha256 pinned in
+  protected tag, `docs/runner-trust.md`), in the `python-test-tools` image
+  named by its digest in the job, and installs `uv` from PyPI at the version and sha256 pinned in
   `pypi-publish/requirements.txt`.
 - **Protect the container tags the release goes through.** This project
   protects no tag of its container registry, so every Developer can push another
   image under `python-test-tools:develop`, the image this job runs in with the
   PyPI token, and under the tags the wheels are built in (hive/hive:
   `ci-base-image:pypa_2_28-pg18-7`). *Settings > Packages and registries >
-  Container registry > Protected container tags*, or reference the images by
-  digest. Until then, whoever can push to this registry can read the token of a
-  publication without being able to start one.
+  Container registry > Protected container tags*. The job and the by-hand call
+  name `python-test-tools` by digest, which settles it for the image that gets
+  the token, but not for the images the wheels are built in: those are named by
+  tag in the projects, and whoever can push to this registry can change a wheel
+  without touching a tag. A digest also stops being pullable once the registry's
+  cleanup removes the untagged image, so the reference has to be moved, by hand,
+  when `python-test-tools:develop` is rebuilt.
 - **Who is a Maintainer here.** The Maintainers of this project create the
   release tag, run the job, change the protection rules and merge into `develop`,
   whose templates build the wheels of hive/hive, hive/wax-spec-generator and
@@ -375,8 +384,7 @@ from expiring.
   and their CI: whoever can push a protected tag there, or change what the wheel
   job builds on it, decides what is published. It trusts the tagged commit of
   this repository (the script, the package list, the job), the
-  `python-test-tools` image, which is a moving tag until it is protected or
-  pinned ("Required settings"), and the runner: the isolation of jobs on the
+  `python-test-tools` image at the digest the job names, and the runner: the isolation of jobs on the
   trusted runners has not been examined. It does not verify the content of a wheel
   (dependencies, metadata, whether it installs from PyPI alone); do that before
   running the job with the token. It cannot take anything back: a published file
@@ -397,8 +405,8 @@ read -rs GITLAB_TOKEN && export GITLAB_TOKEN    # personal access token, read_ap
 scripts/bash/pypi-publish.sh 1.28.10
 ```
 
-It needs the environment the job has, which is the image named by
-`PYTHON_TEST_TOOLS_IMAGE` (Python, pip, git); `pypi-publish/README.md` has the
+It needs the environment the job has, which is the `python-test-tools` image
+(Python, pip, git) at the digest the job names; `pypi-publish/README.md` has the
 `docker run` call. Any environment with those three does for a trial run.
 
 Outside a job the wrapper sets what GitLab sets in one: `CI_COMMIT_TAG` from the

@@ -326,7 +326,11 @@ pnpm_catalog_resync:
 publish_pypi:
   extends: .job-defaults
   stage: maintenance
-  image: "${PYTHON_TEST_TOOLS_IMAGE}"
+  # python-test-tools by digest, not by its moving tag: this image gets the PyPI token, and
+  # the tag can be pushed again by anyone who may push to this project's registry. The same
+  # reference is in pypi-publish/README.md for publishing by hand (a test keeps them equal);
+  # to move it, take the digest of python-test-tools:develop and change both.
+  image: "registry.gitlab.syncad.com/hive/common-ci-configuration/python-test-tools:develop@sha256:e5aaa4011558743454a72f7ea7ad4ccfc8c5e5fb957f8c4b5057dc980714d68c"
   needs: []
   interruptible: false
   resource_group: publish_pypi
