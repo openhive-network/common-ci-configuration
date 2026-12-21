@@ -114,7 +114,14 @@ reviewed. A tag on any other commit stops the run, trial run included.
 3. Every job listed for the package is in that pipeline, built from that tag,
    and successful. The pipeline's overall status is shown in the plan but not
    checked: only the listed jobs decide.
-4. The jobs' artifacts still exist.
+4. The jobs' artifacts still exist. One exception: when they have expired and
+   PyPI already has the version of the version tag, the package is left as it
+   is. A release often carries a package that did not change since an earlier
+   one (the runtime, for example), whose artifacts are long gone, and building
+   it again would give other bytes than the published ones. The plan lists
+   PyPI's files for that version with their sha256 and says that they were not
+   compared with the tag's build. While the artifacts exist, the comparison of
+   check 6 applies as for any other package.
 5. Every file is a file of this package, and its version equals the version tag
    after PEP 440 normalisation (`1.28.10-rc0` equals `1.28.10rc0`, `v1.28.8.2`
    equals `1.28.8.2`).
@@ -162,7 +169,7 @@ anything shaped like a PyPI token, replaced by `[REDACTED]`.
 | `P has no pipeline of tag T at the tag's commit` | Wait for the tag's pipeline. If the tag was moved or pushed with `ci.skip`, start a pipeline on the tag (*Build > Pipelines > New pipeline*). |
 | `pipeline N of tag T of P has 0 jobs named 'J' built from the tag` | The job name in `packages.json` does not match the pipeline (matrix jobs are listed with their suffix, `build_wheel: [3.12]`), or the job did not run for this tag. |
 | `job 'J' ... is S, not success` | Fix or retry that job in the tag's newest pipeline, or start a new pipeline on the tag. |
-| `the artifacts of job ... have expired` | Start a new pipeline on that tag in the project and run the job again. See "Artifact lifetime" to prevent it. If the version is already on PyPI, the rebuilt file may differ; see the next row. |
+| `the artifacts of job ... have expired` | PyPI does not have that version yet (with the version on PyPI the package is left as it is, check 4). Start a new pipeline on that tag in the project and run the job again. See "Artifact lifetime" to prevent it. |
 | `pypi.org already has F with another sha256` | That file name is taken by other bytes, for example an upload by hand or from the GitLab package registry. A file on PyPI cannot be replaced. Release a new version of that project, or remove the package from `packages.json` for this release. |
 | `F has version V, not the version of tag T` | The job built another version than its tag. The builds derive the version from the newest tag in the repository, so a job retried after a newer tag builds that tag's version. Start a new pipeline on the tag. |
 | `F is not a file of NAME` | `artifactPath` holds a wheel of another distribution. Correct `packages.json` or the project's build. |

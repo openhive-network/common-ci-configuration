@@ -528,6 +528,54 @@ def test_expired_artifacts_are_a_clear_error(tmp_path: Path) -> None:
         "start a new pipeline on tag 2.0.0 in hive/beta to build them again, then run this job again"]
 
 
+def _world_with_alpha_expired() -> World:
+    """alpha's tag pipeline lost its artifacts; beta is as in _world()."""
+    world = _world(alpha=False)
+    world.gitlab.add_tag(ALPHA.project, RELEASE, _commit("alpha"))
+    world.gitlab.add_pipeline(ALPHA.project, RELEASE, _commit("alpha"), ALPHA_JOBS, expired=True)
+    return world
+
+
+def test_a_package_already_on_pypi_needs_no_artifacts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world, content = _world_with_alpha_expired(), {("hiveio-alpha", RELEASE): {ALPHA_WHEEL: _sha(b"an earlier build")}}
+    code, uploader = _run(world.gitlab, tmp_path, PUBLISHING, content)
+    output = capsys.readouterr().out
+    assert code == 0 and [name for name, _ in uploader.uploaded] == list(BETA_WHEELS), "alpha is left alone, beta is published"
+    assert "hiveio-alpha (built by hive/alpha): ok" in output
+    assert f"note      the artifacts of the tag's jobs have expired and pypi.org already has version {RELEASE}: nothing to publish." in output
+    assert "These files were not compared with the tag's build:" in output and f"{ALPHA_WHEEL}  sha256 {_sha(b'an earlier build')}" in output
+
+
+def test_expired_artifacts_of_a_version_pypi_lacks_still_stop_the_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # PyPI has another version of alpha, not this one
+    content = {("hiveio-alpha", "1.4.0"): {"hiveio_alpha-1.4.0-py3-none-any.whl": _sha(b"old")}}
+    code, uploader = _run(_world_with_alpha_expired().gitlab, tmp_path, PUBLISHING, content)
+    output = capsys.readouterr().out
+    assert code == 1 and uploader.uploaded == [] and "have expired" in output and "nothing to publish" not in output
+
+
+def test_a_published_version_is_still_compared_while_its_artifacts_exist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    content = {("hiveio-alpha", RELEASE): {ALPHA_WHEEL: _sha(b"an earlier build")}}
+    code, uploader = _run(_world().gitlab, tmp_path, PUBLISHING, content)
+    assert code == 1 and uploader.uploaded == [] and "with another sha256" in capsys.readouterr().out
+
+
+def test_the_version_asked_of_pypi_is_the_version_tag_without_its_v(tmp_path: Path) -> None:
+    gitlab = FakeGitLab()
+    gitlab.add_tag(ALPHA.project, "v1.5.0.1", _commit("alpha"))
+    gitlab.add_tag(ALPHA.project, ALIAS, _commit("alpha"))
+    gitlab.add_pipeline(ALPHA.project, "v1.5.0.1", _commit("alpha"), ALPHA_JOBS, expired=True)
+    plan = _plan(gitlab, tmp_path, ALPHA, index_content={("hiveio-alpha", "1.5.0.1"): {"hiveio_alpha-1.5.0.1-py3-none-any.whl": "a" * 64}})
+    assert plan.errors == [] and plan.files == [] and "already has version 1.5.0.1" in plan.notes[0]
+
+
+def test_a_pypi_that_cannot_be_read_does_not_turn_expired_artifacts_into_nothing_to_publish(tmp_path: Path) -> None:
+    gitlab = _world_with_alpha_expired().gitlab
+    services = publish.Services(gitlab, FakeIndex({}, failing_reads=1), FakeUploader({}))
+    plan = publish.plan_package(services, ALPHA, RELEASE, tmp_path)
+    assert plan.errors == ["cannot read hiveio-alpha 1.5.0 from pypi.org: HTTP 503"] and plan.notes == []
+
+
 def test_artifacts_gone_at_download_time_are_reported_as_expired(tmp_path: Path) -> None:
     world = _world()
     del world.gitlab.job_artifacts[world.gitlab.job(world.alpha_pipeline, "build_wheel")["id"]]

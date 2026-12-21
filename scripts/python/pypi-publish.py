@@ -19,7 +19,9 @@ For every package, in the order of the list:
      in the artifacts of the listed jobs of the version tag's pipeline, never of
      the alias's pipeline;
   3. every file's version must equal the version tag (PEP 440), and PyPI must not
-     hold a file of the same name with another sha256.
+     hold a file of the same name with another sha256;
+  4. a package whose artifacts have expired, but whose version PyPI already has,
+     is left as it is: the plan lists PyPI's files and says they were not compared.
 
 Every check of every package runs before the first upload; one failure uploads
 nothing. Before them: the tag X of this repository must name a commit of its
@@ -99,6 +101,10 @@ class PublishError(Exception):
     """A failure that stops the run; its text is shown to the maintainer."""
 
 
+class ArtifactsExpired(PublishError):
+    """The artifacts of a release job are gone. Not a failure for a package whose version PyPI already has."""
+
+
 class Package(NamedTuple):
     """One entry of pypi-publish/packages.json."""
     name: str
@@ -137,6 +143,7 @@ class PackagePlan:
     jobs: List[Mapping[str, Any]] = dataclasses.field(default_factory=list)
     files: List[DistFile] = dataclasses.field(default_factory=list)
     errors: List[str] = dataclasses.field(default_factory=list)
+    notes: List[str] = dataclasses.field(default_factory=list)
 
 
 def normalized_name(name: str) -> str:
@@ -465,10 +472,10 @@ def _files_of_job(gitlab: GitLab, package: Package, source: Source, job: Mapping
     expired = (f"the artifacts of {where} have expired (expiry {job.get('artifacts_expire_at') or 'unknown'}): start a new pipeline on tag "
                f"{source.version_tag} in {package.project} to build them again, then run this job again")
     if not any(item.get("file_type") == "archive" for item in job.get("artifacts") or []):
-        raise PublishError(expired)
+        raise ArtifactsExpired(expired)
     archive = gitlab.artifacts(package.project, job["id"])
     if archive is None:
-        raise PublishError(expired)
+        raise ArtifactsExpired(expired)
     found: List[DistFile] = []
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
@@ -505,6 +512,28 @@ def _check_files(plan: PackagePlan, version_tag: str, published: Mapping[str, st
             item.result = ALREADY_PUBLISHED if item.name in published else TO_UPLOAD
 
 
+def _published_without_artifacts(services: Services, plan: PackagePlan) -> bool:
+    """Whether PyPI already has the version of a package whose artifacts have expired; then there is nothing to publish.
+
+    A release often carries a package that did not change since an earlier one, and its artifacts are gone by then.
+    The files PyPI has are listed in the plan; they cannot be compared with the tag's build any more.
+    """
+    assert plan.source is not None
+    version = re.sub(r"^v", "", plan.source.version_tag, flags=re.IGNORECASE)
+    try:
+        published = services.pypi.files(plan.package.name, version)
+    except PublishError as error:
+        plan.errors.append(str(error))
+        return True
+    if not published:
+        return False
+    plan.files = []
+    plan.notes.append(f"the artifacts of the tag's jobs have expired and {PYPI_HOST} already has version {version}: nothing to publish. "
+                      "These files were not compared with the tag's build:")
+    plan.notes += [f"  {name}  sha256 {digest}" for name, digest in sorted(published.items())]
+    return True
+
+
 def plan_package(services: Services, package: Package, release: str, work: Path) -> PackagePlan:
     """Resolve the tags of one package, fetch its files and run every check; faults are collected in the plan."""
     gitlab, plan = services.gitlab, PackagePlan(package)
@@ -529,6 +558,9 @@ def plan_package(services: Services, package: Package, release: str, work: Path)
         for version in versions:
             published.update(services.pypi.files(package.name, version))
         _check_files(plan, plan.source.version_tag, published)
+    except ArtifactsExpired as error:
+        if not _published_without_artifacts(services, plan):
+            plan.errors.append(str(error))
     except PublishError as error:
         plan.errors.append(str(error))
     return plan
@@ -583,6 +615,8 @@ def print_plan(plans: Sequence[PackagePlan], release: str, title: str) -> None:
             print(f"    job       {job['name']} (#{job['id']}), {expiry}")
         for item in plan.files:
             print(f"    file      {item.name}\n              sha256 {item.sha256}\n              {item.result}")
+        for note in plan.notes:
+            print(f"    note      {note}")
         for error in plan.errors:
             print(f"    {_RED}ERROR: {redact(error)}{_CLEAR}")
 

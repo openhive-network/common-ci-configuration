@@ -120,11 +120,13 @@ nothing. The job stops when:
 - a project has neither tag `X` nor `ccc-alias-X`, or the tag is not protected;
 - the commit of an alias carries no other protected tag, or more than one;
 - a listed job is missing from the version tag's pipeline, did not succeed, or
-  its artifacts have expired;
+  its artifacts have expired and PyPI does not have that version yet;
 - a file's version differs from the version tag;
 - PyPI already has a file of that name with another sha256.
 
-A file PyPI already has with the same sha256 is skipped, so a publication that
+A package whose artifacts have expired but whose version is already on PyPI is
+left as it is; the plan lists PyPI's files and says they were not compared with
+the tag's build. A file PyPI already has with the same sha256 is skipped, so a publication that
 stopped half way is completed by running the job again.
 
 ## Before the first use
