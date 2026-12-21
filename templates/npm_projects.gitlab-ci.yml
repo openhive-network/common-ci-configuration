@@ -289,6 +289,39 @@ variables:
   script:
     - echo -e "\e[0Ksection_start:$(date +%s):publishing[collapsed=false]\r\e[0KAttempting to publish a package..."
     - /home/emscripten/scripts/npm_publish.sh "${SOURCE_DIR}" "${NPM_REGISTRY_URL}" "${NPM_PACKAGE_SCOPE}" "${NPM_PUBLISH_TOKEN}"
+    # A tag created after its default-branch pipeline published leaves the dist-tag "stable" on an older tag
+    # (that pipeline named the newest tag at the time). So a tag pipeline on a commit of the default branch
+    # also publishes <tag>-stable.<commit time>, the version a branch pipeline builds for it once tagged.
+    # Only here (the GitLab registry): npmjs gets no stable versions. Undecidable reachability skips, not fails.
+    - |
+      if [ -n "${CI_COMMIT_TAG:-}" ] && [ "${CI_COMMIT_REF_PROTECTED:-}" = "true" ] && [ -n "${CI_DEFAULT_BRANCH:-}" ]; then
+        ON_DEFAULT_BRANCH=""
+        FETCH_FLAGS=(--quiet)
+        if [ "$(git -C "${CI_PROJECT_DIR}" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+          FETCH_FLAGS+=(--unshallow)
+        fi
+        if git -C "${CI_PROJECT_DIR}" fetch "${FETCH_FLAGS[@]}" origin "${CI_DEFAULT_BRANCH}"; then
+          ANCESTOR_RC=0
+          git -C "${CI_PROJECT_DIR}" merge-base --is-ancestor "${CI_COMMIT_SHA}" FETCH_HEAD || ANCESTOR_RC=$?
+          case "${ANCESTOR_RC}" in
+            0) ON_DEFAULT_BRANCH="yes" ;;
+            1) ON_DEFAULT_BRANCH="no" ;;
+            *) ON_DEFAULT_BRANCH="unknown (git merge-base exit ${ANCESTOR_RC})" ;;
+          esac
+        else
+          ON_DEFAULT_BRANCH="unknown (fetching ${CI_DEFAULT_BRANCH} failed)"
+        fi
+        if [ "${ON_DEFAULT_BRANCH}" = "yes" ]; then
+          COMMIT_TIME="$(TZ=UTC0 git -C "${CI_PROJECT_DIR}" show --quiet --date='format-local:%Y%m%d%H%M%S' --format=%cd "${CI_COMMIT_SHA}")"
+          STABLE_VERSION="$(jq -r '.version' "${SOURCE_DIR}/package.json")-stable.${COMMIT_TIME:2}"
+          echo "${CI_COMMIT_TAG} is on ${CI_DEFAULT_BRANCH}: publishing ${STABLE_VERSION} with dist-tag stable"
+          jq --arg version "${STABLE_VERSION}" '.version = $version | .publishConfig.tag = "stable"' "${SOURCE_DIR}/package.json" > "${SOURCE_DIR}/package.json.tmp"
+          mv "${SOURCE_DIR}/package.json.tmp" "${SOURCE_DIR}/package.json"
+          /home/emscripten/scripts/npm_publish.sh "${SOURCE_DIR}" "${NPM_REGISTRY_URL}" "${NPM_PACKAGE_SCOPE}" "${NPM_PUBLISH_TOKEN}"
+        else
+          echo "${CI_COMMIT_TAG} on ${CI_DEFAULT_BRANCH}: ${ON_DEFAULT_BRANCH} - dist-tag stable left unchanged"
+        fi
+      fi
     - echo -e "\e[0Ksection_end:$(date +%s):publishing\r\e[0KDone"
 
   rules:
