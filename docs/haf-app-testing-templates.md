@@ -59,7 +59,7 @@ variables:
 ### Sync Job Components
 - `.haf_app_sync_variables` - Common directory and compose variables
 - `.haf_app_sync_setup` - Docker login and git safe.directory
-- `.haf_app_fetch_haf_cache` - Simple HAF cache lookup (local then NFS)
+- `.haf_app_fetch_haf_cache` - Simple HAF cache lookup (local then NFS); uses the shared local tree only after `cache-manager.sh check-local` or `get` succeeded
 - `.haf_app_smart_cache_lookup` - Advanced lookup with QUICK_TEST and AUTO_SKIP_SYNC support
 - `.haf_app_copy_datadir` - Copy datadir and fix postgres ownership
 - `.haf_app_copy_blockchain` - Copy block_log to docker directory
