@@ -1,0 +1,5 @@
+# uv, which the publish_pypi job uploads the release files with (uv publish).
+# Pinned by version and by the sha256 of the manylinux x86_64 wheel, the platform
+# of the runners: the job hands uv the PyPI token.
+uv==0.13.12 \
+    --hash=sha256:b474962e22ab0a1ee00921698763df427e944c166e27b0699c7f87db4dc80f7a

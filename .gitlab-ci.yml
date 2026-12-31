@@ -311,6 +311,42 @@ pnpm_catalog_resync:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $PNPM_CATALOG_RESYNC == "true"
     - when: manual
 
+# Publishes the Python packages of pypi-publish/packages.json to PyPI from the
+# artifacts of their projects' protected tag pipelines (scripts/bash/pypi-publish.sh,
+# the one call that installs the pinned uv and runs scripts/python/pypi-publish.py;
+# the same call publishes by hand in this job's image).
+# How to use it: pypi-publish/README.md
+# (https://gitlab.syncad.com/hive/common-ci-configuration/-/blob/develop/pypi-publish/README.md);
+# reference: docs/pypi-publishing.md. The job exists only in the pipeline of a protected tag
+# of this project, which is the release, and it is manual: GitLab lets only those
+# who may create that tag run it. Its one input is the CI/CD variable
+# PUBLISH_PYPI_TOKEN, given when the job is run; without it the job is a trial run
+# that checks everything and uploads nothing. Not interruptible, never retried
+# automatically and one at a time: an upload cannot be taken back.
+publish_pypi:
+  extends: .job-defaults
+  stage: maintenance
+  # python-test-tools by digest, not by its moving tag: this image gets the PyPI token, and
+  # the tag can be pushed again by anyone who may push to this project's registry. The same
+  # reference is in pypi-publish/README.md for publishing by hand (a test keeps them equal);
+  # to move it, take the digest of python-test-tools:develop and change both.
+  image: "registry.gitlab.syncad.com/hive/common-ci-configuration/python-test-tools:develop@sha256:e5aaa4011558743454a72f7ea7ad4ccfc8c5e5fb957f8c4b5057dc980714d68c"
+  needs: []
+  interruptible: false
+  resource_group: publish_pypi
+  retry: 0
+  manual_confirmation: >-
+    Without the job variable PUBLISH_PYPI_TOKEN this is a trial run: it checks the
+    release and prints the plan, nothing is uploaded. With it, the packages of this
+    tag are uploaded to pypi.org, which cannot be taken back. Run the job?
+  script:
+    - scripts/bash/pypi-publish.sh
+  rules:
+    - *skip_on_renovate_rule
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+      when: manual
+      allow_failure: true
+
 # Type-checks every project of pnpm-config/catalog-consumers.txt against this
 # branch's catalogs (scripts/python/pnpm-catalog-consumer-check.py), on the
 # pipeline of a branch with an open merge request that changes pnpm-config/: a

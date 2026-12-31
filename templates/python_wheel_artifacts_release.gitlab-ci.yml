@@ -1,0 +1,7 @@
+# Lifetime of the artifacts of .build_wheel_template (python_projects.gitlab-ci.yml)
+# on a protected tag: the wheels of a release. The PyPI publisher of
+# common-ci-configuration takes them from these artifacts, some time after the
+# project was tagged (docs/pypi-publishing.md).
+.build_wheel_template:
+  artifacts:
+    expire_in: 1 month

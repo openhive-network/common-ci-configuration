@@ -20,6 +20,7 @@ Detailed documentation is available in `docs/`:
 - `image-cache-lookup.md` - Scripts for finding pre-built images and avoiding rebuilds
 - `npm-release-docs.md` - Release-only TypeDoc docs on GitLab Pages (`.npm_release_docs_pages_template`), the deprecated `.npm_push_doc_template` alias, and migrating off the wiki push
 - `npmjs-staged-publishing.md` - Staged (2FA-approved) publishing of @hiveio packages to npmjs: token, variable, approval
+- `pypi-publishing.md` - The manual `publish_pypi` job of a protected tag of this repository: publishing the Python packages of `pypi-publish/packages.json` to PyPI from the artifacts of their projects' protected tag pipelines (`scripts/bash/pypi-publish.sh`, which runs `scripts/python/pypi-publish.py`); release tags and `ccc-alias-*` tags, checks, messages, required settings, publishing by hand with the same script
 - `runner-trust.md` - Routing jobs to the trusted/untrusted runners by ref protection (`$RUNNER_TRUST`), and its checker
 
 ## Validation Commands
@@ -64,7 +65,7 @@ Templates are in `templates/` and are included by downstream projects:
 | `docker_image_jobs.gitlab-ci.yml` | Docker image building/cleanup |
 | `npm_projects.gitlab-ci.yml` | npm/pnpm package builds; `.npm_release_docs_pages_template` publishes release docs to GitLab Pages (tag pipelines only; `.npm_push_doc_template` is a deprecated artifact-only alias, `docs/npm-release-docs.md`) |
 | `test_jobs.gitlab-ci.yml` | pytest, jmeter test runners |
-| `python_projects.gitlab-ci.yml` | Python linting/testing |
+| `python_projects.gitlab-ci.yml` | Python linting/testing, wheel builds (`.build_wheel_template` keeps artifacts one month on protected tags, one week elsewhere, via the two `python_wheel_artifacts_*` files) |
 | `haf_app_testing.gitlab-ci.yml` | HAF app change detection, DinD testing, Tavern |
 | `source_change_detection.gitlab-ci.yml` | Source change detection, skip rules, upstream image lookup |
 | `hived_image.gitlab-ci.yml` | Upstream hived image lookup (`.find_mainnet_hived_image_template`, `.find_testnet_hived_image_template`) |

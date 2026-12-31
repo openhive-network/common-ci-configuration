@@ -1,0 +1,5 @@
+# Lifetime of the artifacts of .build_wheel_template (python_projects.gitlab-ci.yml)
+# on every ref except a protected tag. See that template's include: section.
+.build_wheel_template:
+  artifacts:
+    expire_in: 1 week
