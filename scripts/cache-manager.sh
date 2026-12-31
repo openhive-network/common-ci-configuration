@@ -851,8 +851,8 @@ _holds_replay() {
 }
 
 # Mark this job as a reader of the tree, so cleanup-tree leaves it alone. The caller must hold the
-# destination lock (shared is enough). Nothing removes the marker when the job stops reading:
-# it counts until the job has ended or the marker is _STALE_CONSUMER_SECONDS old.
+# destination lock (shared is enough). Nothing here removes the marker when the job stops
+# reading: it counts until the job's after_script removes it or it is _STALE_CONSUMER_SECONDS old.
 _register_consumer() {
     local dest_dir="$1"
     local consumers="${dest_dir}/consumers" marker
@@ -1293,24 +1293,12 @@ cmd_finish_replay() {
     ) 9>>"$dest_lock"
 }
 
-# Has the job of a consumers/ marker not ended yet? A job GitLab does not report on (one of
-# another project, or a failed request) counts as running.
-_consumer_is_alive() {
-    local marker="$1"
-    local job_id mtime status
-    job_id=$(basename "$marker")
+# Does a consumers/ marker still protect its tree? Only its age tells: a job token may not be
+# allowed to read job statuses, so a job that left its marker behind counts as running until then.
+_consumer_marker_counts() {
+    local marker="$1" mtime
     mtime=$(stat -c %Y "$marker" 2>/dev/null) || return 1
-    [[ $(($(date +%s) - mtime)) -le $_STALE_CONSUMER_SECONDS ]] || return 1
-    [[ "$job_id" =~ ^[0-9]+$ ]] && [[ -n "${CI_API_V4_URL:-}" ]] && [[ -n "${CI_PROJECT_ID:-}" ]] || return 0
-
-    # The job's own status comes first; the pipeline nested in the response has one too
-    status=$(curl -sf --max-time 10 -H "PRIVATE-TOKEN: ${CI_JOB_TOKEN:-}" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/${job_id}" 2>/dev/null \
-        | grep -o '"status":"[^"]*"' | sed -n '1s/.*:"\(.*\)"/\1/p') || true
-    case "$status" in
-        success|failed|canceled|skipped) return 1 ;;
-    esac
-    return 0
+    [[ $(($(date +%s) - mtime)) -le $_STALE_CONSUMER_SECONDS ]]
 }
 
 # CLEANUP-TREE: delete the extracted or replayed tree at <local-dest>, whose data the local tar
@@ -1344,7 +1332,7 @@ cmd_cleanup_tree() {
         local -a consumers=()
         for marker in "${tree}/consumers"/*; do
             [[ -f "$marker" ]] || continue
-            if _consumer_is_alive "$marker"; then
+            if _consumer_marker_counts "$marker"; then
                 consumers+=("$(basename "$marker")")
             else
                 _log "Removing stale consumer marker: $(basename "$marker")"

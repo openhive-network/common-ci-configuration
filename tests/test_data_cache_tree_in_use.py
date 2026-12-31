@@ -43,7 +43,6 @@ class _Cache:
         self.replay_lock = self.tree / "replay_running"
         self.pgdata = self.tree / "datadir" / "haf_db_store" / "pgdata"
         self.tablespace_link = self.pgdata / "pg_tblspc" / "16396"
-        self.job_response = tmp_path / "job.json"
         self.chown_fails = tmp_path / "chown_fails"
         self.bin_dir = tmp_path / "bin"
         self.bin_dir.mkdir()
@@ -51,14 +50,12 @@ class _Cache:
         _stub(self.bin_dir / "sudo",
               'while [[ "$1" == -* ]]; do [[ "$1" == *u* ]] && shift; shift; done; exec "$@"')
         _stub(self.bin_dir / "chown", f'[[ ! -e "{self.chown_fails}" ]]')
-        _stub(self.bin_dir / "curl", f'[[ -e "{self.job_response}" ]] || exit 22; echo "$(< "{self.job_response}")"')
         (tmp_path / "local").mkdir()
         (tmp_path / "nfs").mkdir()
 
     def env(self: Self, job_id: str) -> "dict[str, str]":
         absent = str(self.tmp_path / "absent")
         return {**os.environ, "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}", "CI_JOB_ID": job_id,
-                "CI_PROJECT_ID": "1", "CI_API_V4_URL": "http://gitlab.invalid/api/v4", "CI_JOB_TOKEN": "token",
                 "CACHE_NFS_PATH": str(self.tmp_path / "nfs"), "CACHE_LOCAL_PATH": str(self.tmp_path / "local"),
                 "SHARED_BLOCK_LOG_LOCAL": absent, "SHARED_BLOCK_LOG_NFS": absent, "BLOCK_LOG_SOURCE_DIR": absent}
 
@@ -237,19 +234,10 @@ def test_after_script_keeps_a_tree_another_job_is_replaying(cache: _Cache, job: 
     assert cache.marker.exists()
 
 
-@pytest.mark.parametrize(("age", "response", "kept"), [
-    (0, None, True),
-    (0, '{"id":2222,"status":"running","pipeline":{"id":9,"status":"failed"}}', True),
-    (0, '{"id":2222,"status":"success","pipeline":{"id":9,"status":"running"}}', False),
-    (_FOUR_HOURS - 60, None, True),
-    (_FOUR_HOURS + 60, None, False),
-])
-def test_consumer_marker_counts_until_its_job_ended_or_it_is_4_hours_old(
-        cache: _Cache, age: int, response: "str | None", kept: bool) -> None:
+@pytest.mark.parametrize(("age", "kept"), [(0, True), (_FOUR_HOURS - 60, True), (_FOUR_HOURS + 60, False)])
+def test_consumer_marker_counts_until_it_is_4_hours_old(cache: _Cache, age: int, kept: bool) -> None:
     cache.extracted("haf")
     cache.register("2222", age)
-    if response is not None:
-        cache.job_response.write_text(response)
 
     result = cache.run("1111", "cleanup-tree", "haf", "key1", str(cache.tree))
 
