@@ -338,6 +338,12 @@ then
     echo "DATA_SOURCE: ${DATA_SOURCE}"
     echo "DATADIR: ${DATADIR}"
 
+    # Before validating, so that no job cleans up a valid tree while it is copied below.
+    # An invalid one goes through cache-manager get, which registers this job itself.
+    if [[ -d "${DATA_SOURCE}/datadir" ]] && [[ -x "$CACHE_MANAGER" ]]; then
+        "$CACHE_MANAGER" register "${DATA_SOURCE}" || echo "WARNING: not registered as a reader of ${DATA_SOURCE}; another job may clean it up"
+    fi
+
     # Validate cache integrity - if incomplete/corrupted, try NFS fallback
     # This catches cases where directory exists but files are missing
     if ! validate_cache_integrity "${DATA_SOURCE}"; then

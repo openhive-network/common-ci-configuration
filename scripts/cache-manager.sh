@@ -9,7 +9,10 @@
 # Usage:
 #   cache-manager.sh get <cache-type> <cache-key> <local-dest>
 #   cache-manager.sh check-local <local-dest>          # Exit 0 if <local-dest> holds a complete tree
+#   cache-manager.sh register <local-dest>             # Mark this job as a reader of <local-dest>
 #   cache-manager.sh put <cache-type> <cache-key> <local-source>
+#   cache-manager.sh finish-replay <cache-type> <local-source>  # After put: let get reuse this job's replay
+#   cache-manager.sh cleanup-tree <cache-type> <cache-key> <local-dest>  # Delete <local-dest> unless in use
 #   cache-manager.sh cleanup <cache-type> [--max-size-gb N] [--max-age-days N]
 #   cache-manager.sh cleanup-local [--max-size-gb N]   # Clean local cache only
 #   cache-manager.sh cleanup-orphans [--max-age-days N] [--dry-run]  # Clean stale dirs (orphans + old extractions)
@@ -48,9 +51,9 @@
 # rebuild into <local-dest>), any other non-zero value a miss or failure.
 #
 # Exit status of check-local: 0 when <local-dest> holds a complete tree with datadir/status 0
-# (an extraction that wrote its completion marker, or a finished replay) and no extraction
-# holds <local-dest>.lock; 1 otherwise, so the caller falls through to get, which waits for
-# the extraction or replaces the tree.
+# (an extraction that wrote its completion marker, or a finished replay), no extraction holds
+# <local-dest>.lock and no other job is still storing its replay; 1 otherwise, so the caller
+# falls through to get, which waits for the other job or replaces the tree.
 
 set -euo pipefail
 
@@ -115,6 +118,8 @@ _EXTRACTION_STARTED_MARKER=".extraction_started"
 # A replay_running older than this was left by a dead job; build_data.sh uses the same age
 _STALE_REPLAY_SECONDS=3600
 _REPLAY_POLL_SECONDS=5
+# A consumers/ marker older than this no longer protects a tree, whatever became of its job
+_STALE_CONSUMER_SECONDS=14400
 
 EXIT_EXTRACTION_IN_PROGRESS=2
 EXIT_STORED_NOT_INDEXED=3
@@ -430,7 +435,10 @@ _write_metadata() {
     local source_dir="$3"
 
     local timestamp=$(date -Iseconds)
-    local size=$(du -sb "$source_dir" 2>/dev/null | cut -f1 || echo 0)
+    local size
+    # du fails, but still prints a total, when it cannot read a 0700 pgdata
+    size=$({ du -sb "$source_dir" 2>/dev/null || true; } | cut -f1)
+    size="${size:-0}"
     local hostname=$(hostname)
 
     cat > "$METADATA_FILE" <<EOF
@@ -834,6 +842,36 @@ _replay_in_progress() {
     [[ $(($(date +%s) - mtime)) -le $_STALE_REPLAY_SECONDS ]]
 }
 
+# Did this job replay the tree, and does its replay_running still keep every other job out?
+_holds_replay() {
+    local lock_file="$1/replay_running" mtime
+    [[ -n "${CI_JOB_ID:-}" ]] && [[ "$(cat "$lock_file" 2>/dev/null)" == "$CI_JOB_ID" ]] || return 1
+    mtime=$(stat -c %Y "$lock_file" 2>/dev/null) || return 1
+    [[ $(($(date +%s) - mtime)) -le $_STALE_REPLAY_SECONDS ]]
+}
+
+# Mark this job as a reader of the tree, so cleanup-tree leaves it alone. The caller must hold the
+# destination lock (shared is enough). Nothing removes the marker when the job stops reading:
+# it counts until the job has ended or the marker is _STALE_CONSUMER_SECONDS old.
+_register_consumer() {
+    local dest_dir="$1"
+    local consumers="${dest_dir}/consumers" marker
+    marker="${consumers}/${CI_JOB_ID:-$$}"
+    # cleanup-orphans goes by the age of the tree's top directory
+    touch "$dest_dir" 2>/dev/null || true
+    # World-writable: jobs of other uids register in it too
+    if mkdir -p "$consumers" 2>/dev/null; then
+        chmod 777 "$consumers" 2>/dev/null || true
+        touch "$marker" 2>/dev/null && return 0
+    fi
+    if sudo -n mkdir -p "$consumers" 2>/dev/null && sudo -n chmod 777 "$consumers" 2>/dev/null \
+        && touch "$marker" 2>/dev/null; then
+        return 0
+    fi
+    _warn "Cannot register as a consumer of $dest_dir; another job may clean it up while this one reads it"
+    return 1
+}
+
 # Log the owner and mode of the first path tar reported, or of its nearest ancestor this
 # job can inspect when the path itself is unreachable (e.g. under a 0700 directory)
 _log_tar_failure() {
@@ -853,11 +891,13 @@ _log_tar_failure() {
 }
 
 # Make an extracted hive/haf tree usable at its new location: link the shared block_log
-# into an empty blockchain dir, make pg_tblspc links relative, give pgdata back to postgres
+# into an empty blockchain dir, make pg_tblspc links relative, give pgdata back to postgres.
+# Applies every fix it can; returns 1 when one of them failed.
 _fix_extracted_tree() {
     local cache_type="$1"
     local dest_dir="$2"
     local block_log_source_dir="$3"
+    local failed=0
 
     case "$cache_type" in
         hive|haf*)
@@ -865,7 +905,7 @@ _fix_extracted_tree() {
             if [[ -n "$block_log_source_dir" ]] && [[ -d "$blockchain_dir" ]] && [[ -z "$(ls -A "$blockchain_dir" 2>/dev/null)" ]]; then
                 for block_file in "$block_log_source_dir"/block_log*; do
                     if [[ -f "$block_file" ]]; then
-                        ln -sf "$block_file" "$blockchain_dir/$(basename "$block_file")" 2>/dev/null || true
+                        ln -sf "$block_file" "$blockchain_dir/$(basename "$block_file")" 2>/dev/null || failed=1
                     fi
                 done
                 _log "Linked shared block_log files"
@@ -873,7 +913,7 @@ _fix_extracted_tree() {
             ;;
     esac
 
-    [[ "$cache_type" == haf* ]] || return 0
+    [[ "$cache_type" == haf* ]] || return "$failed"
     local haf_store="${dest_dir}/datadir/haf_db_store" link dir
     if [[ -d "${haf_store}/pgdata/pg_tblspc" ]]; then
         for link in "${haf_store}/pgdata/pg_tblspc"/*; do
@@ -882,16 +922,17 @@ _fix_extracted_tree() {
                 /*tablespace*)
                     _log "Fixing pg_tblspc symlink: $(basename "$link")"
                     sudo rm -f "$link" 2>/dev/null || rm -f "$link"
-                    sudo ln -s '../../tablespace' "$link" 2>/dev/null || ln -s '../../tablespace' "$link"
+                    sudo ln -s '../../tablespace' "$link" 2>/dev/null || ln -s '../../tablespace' "$link" || failed=1
                     ;;
             esac
         done
     fi
     for dir in "${haf_store}/pgdata" "${haf_store}/tablespace"; do
         [[ -d "$dir" ]] || continue
-        sudo chmod 700 "$dir" 2>/dev/null || chmod 700 "$dir" 2>/dev/null || true
-        sudo chown -R 105:105 "$dir" 2>/dev/null || true
+        sudo chmod 700 "$dir" 2>/dev/null || chmod 700 "$dir" 2>/dev/null || failed=1
+        sudo chown -R 105:105 "$dir" 2>/dev/null || chown -R 105:105 "$dir" 2>/dev/null || failed=1
     done
+    return "$failed"
 }
 
 # Extract LOCAL_TAR_FILE into dest_dir. The caller must hold the destination lock.
@@ -961,7 +1002,8 @@ _extract_locked() {
     rm -f "$tar_errors"
     _log "Extraction completed in $(_seconds_since "$extract_start")s"
 
-    _fix_extracted_tree "$cache_type" "$dest_dir" "$block_log_source_dir"
+    _fix_extracted_tree "$cache_type" "$dest_dir" "$block_log_source_dir" \
+        || _log "Not every post-extraction fix could be applied to $dest_dir (job uid $(id -u))"
 
     # Must be the LAST step - if we get here, the cache is valid
     _write_completion_marker "$dest_dir"
@@ -1110,11 +1152,12 @@ cmd_get() {
             flock -x -w "$((remaining > 0 ? remaining : 0))" 9 || exit "$_LOCK_WAIT_TIMED_OUT"
             if _replay_in_progress "$local_dest"; then
                 # Keeps the replaying job's after_script from cleaning up the tree we wait for
-                { mkdir -p "${local_dest}/consumers" && touch "${local_dest}/consumers/${CI_JOB_ID:-$$}"; } 2>/dev/null \
-                    || _log "Cannot register as a consumer of $local_dest"
+                _register_consumer "$local_dest" || true
                 exit "$_REPLAY_IN_PROGRESS"
             fi
-            _extract_locked "$cache_type" "$local_dest" "$block_log_source_dir" "$wait_start"
+            _extract_locked "$cache_type" "$local_dest" "$block_log_source_dir" "$wait_start" || exit 1
+            # Under the same hold, or a cleanup could delete the tree before the caller reads it
+            _register_consumer "$local_dest" || true
         ) 9>>"$dest_lock" || extract_status=$?
 
         [[ $extract_status -eq $_REPLAY_IN_PROGRESS ]] && [[ $(date +%s) -lt $deadline ]] || break
@@ -1131,6 +1174,7 @@ cmd_get() {
     elif [[ $extract_status -eq $_LOCK_WAIT_TIMED_OUT ]]; then
         if ! _replay_in_progress "$local_dest" && [[ -d "${local_dest}/datadir" ]] && _is_extraction_complete "$local_dest"; then
             _log "Lock wait timed out, but another job's extraction into $local_dest has completed"
+            _register_consumer "$local_dest" || true
             extract_status=0
         else
             _error "Timed out after ${CACHE_EXTRACT_LOCK_TIMEOUT}s waiting for the extraction lock on $local_dest; another job's extraction or replay is still in progress (not a cache miss)"
@@ -1167,6 +1211,7 @@ _is_local_tree_complete() {
 }
 
 # CHECK-LOCAL: is <local-dest> a complete tree that can be used without get?
+# On a hit the job is registered as a reader of the tree.
 cmd_check_local() {
     local local_dest="$1"
     local dest_lock="${local_dest%/}.lock"
@@ -1179,7 +1224,13 @@ cmd_check_local() {
     local check_status=0
     (
         flock -s -n 9 || exit "$_LOCK_WAIT_TIMED_OUT"
-        _is_local_tree_complete "$local_dest"
+        # Its job still has put and finish-replay to run, which change the tree
+        if _replay_in_progress "$local_dest"; then
+            _log "Another job is replaying in $local_dest or storing the result, not a local hit"
+            exit 1
+        fi
+        _is_local_tree_complete "$local_dest" || exit 1
+        _register_consumer "$local_dest" || true
     ) 9>>"$dest_lock" || check_status=$?
 
     if [[ $check_status -eq $_LOCK_WAIT_TIMED_OUT ]]; then
@@ -1187,6 +1238,131 @@ cmd_check_local() {
         return 1
     fi
     return "$check_status"
+}
+
+# REGISTER: mark this job as a reader of <local-dest>, for callers that validate and read the tree
+# themselves. Returns 1 when there is no tree or the job could not be registered.
+cmd_register() {
+    local local_dest="$1"
+    local dest_lock="${local_dest%/}.lock"
+
+    [[ -d "${local_dest}/datadir" ]] || return 1
+    _touch_lock "$dest_lock"
+    (
+        flock -s -w "$CACHE_LOCK_TIMEOUT" 9 || exit 1
+        [[ -d "${local_dest}/datadir" ]] && _register_consumer "$local_dest"
+    ) 9>>"$dest_lock"
+}
+
+# FINISH-REPLAY: make the tree this job replayed, and has stored with put, what get would extract
+# from its tar, so that get reuses it. Only while this job's replay_running still keeps readers
+# out: the fixes must not change a tree another job is reading.
+cmd_finish_replay() {
+    local cache_type="$1"
+    local tree="$2"
+    local dest_lock="${tree%/}.lock"
+    local block_log_source_dir=""
+    case "$cache_type" in
+        hive|haf*) block_log_source_dir=$(_block_log_source_dir) || true ;;
+    esac
+
+    _touch_lock "$dest_lock"
+    (
+        if ! flock -x -w "$CACHE_LOCK_TIMEOUT" 9; then
+            _error "Timed out after ${CACHE_LOCK_TIMEOUT}s waiting for $dest_lock"
+            exit 1
+        fi
+        if ! _holds_replay "$tree"; then
+            _log "This job does not hold the replay lock of $tree, leaving the tree as it is"
+            exit 0
+        fi
+        if [[ "$(cat "${tree}/datadir/status" 2>/dev/null)" != "0" ]] || [[ -e "${tree}/${_EXTRACTION_STARTED_MARKER}" ]]; then
+            _error "$tree does not hold a finished replay"
+            exit 1
+        fi
+        if ! _fix_extracted_tree "$cache_type" "$tree" "$block_log_source_dir"; then
+            _error "Could not prepare the replay in $tree for reuse (job uid $(id -u)); the next get extracts the tar over it"
+            exit 1
+        fi
+        _write_completion_marker "$tree"
+        if ! _is_extraction_complete "$tree"; then
+            _error "Cannot write ${tree}/${CACHE_COMPLETION_MARKER}"
+            exit 1
+        fi
+        _log "Replay in $tree is ready for reuse, wrote completion marker"
+    ) 9>>"$dest_lock"
+}
+
+# Has the job of a consumers/ marker not ended yet? A job GitLab does not report on (one of
+# another project, or a failed request) counts as running.
+_consumer_is_alive() {
+    local marker="$1"
+    local job_id mtime status
+    job_id=$(basename "$marker")
+    mtime=$(stat -c %Y "$marker" 2>/dev/null) || return 1
+    [[ $(($(date +%s) - mtime)) -le $_STALE_CONSUMER_SECONDS ]] || return 1
+    [[ "$job_id" =~ ^[0-9]+$ ]] && [[ -n "${CI_API_V4_URL:-}" ]] && [[ -n "${CI_PROJECT_ID:-}" ]] || return 0
+
+    # The job's own status comes first; the pipeline nested in the response has one too
+    status=$(curl -sf --max-time 10 -H "PRIVATE-TOKEN: ${CI_JOB_TOKEN:-}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/${job_id}" 2>/dev/null \
+        | grep -o '"status":"[^"]*"' | sed -n '1s/.*:"\(.*\)"/\1/p') || true
+    case "$status" in
+        success|failed|canceled|skipped) return 1 ;;
+    esac
+    return 0
+}
+
+# CLEANUP-TREE: delete the extracted or replayed tree at <local-dest>, whose data the local tar
+# keeps, unless another job is writing it, waiting for it or reading it. Lock, replay_running and
+# consumers/ are all looked at under the hold of the lock that covers the deletion.
+cmd_cleanup_tree() {
+    local cache_type="$1"
+    local cache_key="$2"
+    local tree="$3"
+    local dest_lock="${tree%/}.lock"
+    local tar_file="${CACHE_LOCAL_PATH}/${cache_type}_${cache_key}.tar"
+
+    [[ -d "$tree" ]] || return 0
+    if [[ ! -f "$tar_file" ]]; then
+        _log "Skipping cleanup of $tree: no local tar $tar_file"
+        return 0
+    fi
+
+    _touch_lock "$dest_lock"
+    (
+        if ! flock -x -n 9; then
+            _log "Skipping cleanup of $tree: another job holds its lock"
+            exit 0
+        fi
+        if _replay_in_progress "$tree"; then
+            _log "Skipping cleanup of $tree: job $(cat "${tree}/replay_running" 2>/dev/null || true) is replaying there or storing the result"
+            exit 0
+        fi
+
+        local marker
+        local -a consumers=()
+        for marker in "${tree}/consumers"/*; do
+            [[ -f "$marker" ]] || continue
+            if _consumer_is_alive "$marker"; then
+                consumers+=("$(basename "$marker")")
+            else
+                _log "Removing stale consumer marker: $(basename "$marker")"
+                _remove_tree "$marker" || true
+            fi
+        done
+        if [[ ${#consumers[@]} -gt 0 ]]; then
+            _log "Skipping cleanup of $tree: ${#consumers[@]} active consumer(s) still registered: ${consumers[*]}"
+            exit 0
+        fi
+
+        _log "No consumers remaining, cleaning up: $tree"
+        # First what makes the tree pass for a complete one, in case this job is killed half-way
+        if ! { _remove_tree "${tree}/${CACHE_COMPLETION_MARKER}" && _remove_tree "${tree}/datadir/status" && _remove_tree "$tree"; }; then
+            _error "Could not remove $tree completely"
+            exit 1
+        fi
+    ) 9>>"$dest_lock"
 }
 
 # PUT: Store cache as tar archive (NFS primary, local as fallback)
@@ -1293,7 +1469,14 @@ cmd_put() {
 
     # For HAF caches: validate integrity and relax permissions
     # Covers: haf, haf_sync, haf_pipeline, haf_filtered, haf_btracker_sync, etc.
-    if [[ "$cache_type" == haf* ]]; then
+    # Not for a complete tree whose tar exists: no tar is made from it, and get hands it to other
+    # jobs as it is, so its pgdata must keep the mode PostgreSQL accepts
+    _get_paths "$cache_type" "$cache_key"
+    local reads_tree=true
+    if _is_extraction_complete "$local_source" && [[ -f "$NFS_TAR_FILE" || -f "$LOCAL_TAR_FILE" ]]; then
+        reads_tree=false
+    fi
+    if [[ "$cache_type" == haf* ]] && [[ "$reads_tree" == true ]]; then
         # Validate pgdata integrity BEFORE caching to prevent propagating corruption
         if ! _validate_pgdata_integrity "$local_source"; then
             _error "Refusing to cache corrupted pgdata - fix PostgreSQL shutdown"
@@ -1301,8 +1484,6 @@ cmd_put() {
         fi
         _relax_pgdata_permissions "$local_source"
     fi
-
-    _get_paths "$cache_type" "$cache_key"
 
     local is_nfs_host=false
     _is_nfs_host && is_nfs_host=true
@@ -2120,7 +2301,7 @@ cmd_status() {
 
 # Main
 usage() {
-    head -22 "$0" | tail -20 | sed 's/^# //'
+    head -25 "$0" | tail -23 | sed 's/^# //'
     exit 1
 }
 
@@ -2144,6 +2325,21 @@ case "$cmd" in
         [[ $# -lt 3 ]] && { _error "put requires: <cache-type> <cache-key> <local-source>"; exit 1; }
         _check_flock_support
         cmd_put "$@"
+        ;;
+    register)
+        [[ $# -lt 1 ]] && { _error "register requires: <local-dest>"; exit 1; }
+        _check_flock_support
+        cmd_register "$1"
+        ;;
+    finish-replay)
+        [[ $# -lt 2 ]] && { _error "finish-replay requires: <cache-type> <local-source>"; exit 1; }
+        _check_flock_support
+        cmd_finish_replay "$@"
+        ;;
+    cleanup-tree)
+        [[ $# -lt 3 ]] && { _error "cleanup-tree requires: <cache-type> <cache-key> <local-dest>"; exit 1; }
+        _check_flock_support
+        cmd_cleanup_tree "$@"
         ;;
     cleanup)
         _check_flock_support

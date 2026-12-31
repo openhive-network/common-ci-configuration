@@ -266,7 +266,15 @@ variables:
 
         # Push to NFS cache for future use (skip if job uses custom cache key)
         if [[ -x "$CACHE_MANAGER" ]] && [[ -z "${FILTERED_CACHE_KEY:-}" ]]; then
-          "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
+          PUT_STATUS=0
+          "$CACHE_MANAGER" put "${HAF_CACHE_TYPE}" "$CACHE_KEY" "${DATA_CACHE_DIR}" || PUT_STATUS=$?
+          if [[ $PUT_STATUS -ne 0 ]]; then
+            echo "WARNING: cache-manager put exited $PUT_STATUS - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
+          fi
+          # Before after_script releases replay_running: nobody reads the tree yet. Exit 3: stored, only not indexed.
+          if [[ $PUT_STATUS -eq 0 ]] || [[ $PUT_STATUS -eq 3 ]]; then
+            "$CACHE_MANAGER" finish-replay "${HAF_CACHE_TYPE}" "${DATA_CACHE_DIR}" || echo "WARNING: the replay in ${DATA_CACHE_DIR} is not marked for reuse; the next job extracts the cache over it"
+          fi
         elif [[ -n "${FILTERED_CACHE_KEY:-}" ]]; then
           echo "Skipping main HAF cache push (job uses FILTERED_CACHE_KEY)"
         fi
@@ -290,67 +298,17 @@ variables:
     - |
       rm -f "${DATA_CACHE_DIR}/consumers/${CI_JOB_ID}" 2>/dev/null || true
     - |
-      # CRITICAL: The lock file release above MUST be the first command and separate
-      # This ensures lock is released even if subsequent cleanup commands fail
-      # This fixes a deadlock where concurrent pipelines wait indefinitely for a lock
-      # that was never released because it was buried in a complex script block
-
-      # Function to check if a job is still alive via GitLab API
-      job_is_alive() {
-        local job_id="$1"
-        local marker_file="$2"
-        local status
-
-        # First check: Is the marker older than 4 hours? (fallback for API failures)
-        local marker_age=$(($(date +%s) - $(stat -c %Y "$marker_file" 2>/dev/null || echo 0)))
-        if [[ $marker_age -gt 14400 ]]; then
-          echo "Marker $job_id is stale (age: ${marker_age}s > 4h)"
-          return 1
-        fi
-
-        # Primary check: Query GitLab API for job status
-        # Active statuses: created, pending, running
-        status=$(curl -sf -H "PRIVATE-TOKEN: ${CI_JOB_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/${job_id}" 2>/dev/null \
-          | grep -o '"status":"[^"]*"' | cut -d'"' -f4)
-
-        case "$status" in
-          created|pending|running) return 0 ;;
-          success|failed|canceled|skipped) return 1 ;;
-          *) return 0 ;;
-        esac
-      }
-
-      # Remove stale consumer markers (jobs that are no longer running)
-      if [[ -d "${DATA_CACHE_DIR}/consumers" ]]; then
-        for marker in "${DATA_CACHE_DIR}/consumers"/*; do
-          [[ -f "$marker" ]] || continue
-          consumer_job_id=$(basename "$marker")
-          # Skip our own marker (already removed above)
-          [[ "$consumer_job_id" == "$CI_JOB_ID" ]] && continue
-          # Check if job is still alive
-          if ! job_is_alive "$consumer_job_id" "$marker"; then
-            echo "Removing stale consumer marker: $consumer_job_id (job no longer running)"
-            rm -f "$marker"
-          fi
-        done
+      # The lock release above MUST be the first command and separate: it has to happen even if this
+      # cleanup fails, or concurrent pipelines wait for a lock nobody releases
+      # cleanup-tree keeps the tree while another job writes it, waits for it or reads it
+      CACHE_MANAGER="/tmp/cache-manager.sh"
+      if [[ ! -x "$CACHE_MANAGER" ]]; then
+        curl -fsSL "https://gitlab.syncad.com/hive/common-ci-configuration/-/raw/${COMMON_CI_REF}/scripts/cache-manager.sh" -o "$CACHE_MANAGER" && chmod +x "$CACHE_MANAGER"
       fi
-
-      # Only cleanup extracted directory if:
-      # 1. A tar cache exists (data is preserved)
-      # 2. No other jobs are waiting for or using this data
-      CACHE_TAR="/cache/${HAF_CACHE_TYPE}_${HAF_COMMIT}.tar"
-      if [[ -f "$CACHE_TAR" ]] && [[ -d "${DATA_CACHE_DIR}" ]]; then
-        # Check if any consumers remain
-        CONSUMER_COUNT=$(find "${DATA_CACHE_DIR}/consumers" -type f 2>/dev/null | wc -l)
-        if [[ "$CONSUMER_COUNT" -eq 0 ]]; then
-          echo "No consumers remaining, cleaning up: ${DATA_CACHE_DIR}"
-          rmdir "${DATA_CACHE_DIR}/consumers" 2>/dev/null || true
-          sudo rm -rf "${DATA_CACHE_DIR}" 2>/dev/null || rm -rf "${DATA_CACHE_DIR}" 2>/dev/null || true
-        else
-          echo "Skipping cleanup: $CONSUMER_COUNT active consumer(s) still registered"
-          ls -la "${DATA_CACHE_DIR}/consumers/" 2>/dev/null || true
-        fi
+      if [[ -x "$CACHE_MANAGER" ]]; then
+        "$CACHE_MANAGER" cleanup-tree "${HAF_CACHE_TYPE}" "${HAF_COMMIT}" "${DATA_CACHE_DIR}" || echo "WARNING: ${DATA_CACHE_DIR} was not cleaned up"
+      else
+        echo "Skipping cleanup of ${DATA_CACHE_DIR}: no cache-manager"
       fi
   artifacts:
     reports:
@@ -499,7 +457,15 @@ variables:
 
         # Push to NFS cache for future use
         if [[ -x "$CACHE_MANAGER" ]]; then
-          "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || echo "WARNING: cache-manager put exited $? - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
+          PUT_STATUS=0
+          "$CACHE_MANAGER" put hive "$CACHE_KEY" "${DATA_CACHE_DIR}" || PUT_STATUS=$?
+          if [[ $PUT_STATUS -ne 0 ]]; then
+            echo "WARNING: cache-manager put exited $PUT_STATUS - the cache was not pushed to NFS (or, exit 3, not LRU-indexed); see its ERROR lines above"
+          fi
+          # Before after_script releases replay_running: nobody reads the tree yet. Exit 3: stored, only not indexed.
+          if [[ $PUT_STATUS -eq 0 ]] || [[ $PUT_STATUS -eq 3 ]]; then
+            "$CACHE_MANAGER" finish-replay hive "${DATA_CACHE_DIR}" || echo "WARNING: the replay in ${DATA_CACHE_DIR} is not marked for reuse; the next job extracts the cache over it"
+          fi
         fi
       fi
     - |
@@ -525,67 +491,17 @@ variables:
     - |
       rm -f "${DATA_CACHE_DIR}/consumers/${CI_JOB_ID}" 2>/dev/null || true
     - |
-      # CRITICAL: The lock file release above MUST be the first command and separate
-      # This ensures lock is released even if subsequent cleanup commands fail
-      # This fixes a deadlock where concurrent pipelines wait indefinitely for a lock
-      # that was never released because it was buried in a complex script block
-
-      # Function to check if a job is still alive via GitLab API
-      job_is_alive() {
-        local job_id="$1"
-        local marker_file="$2"
-        local status
-
-        # First check: Is the marker older than 4 hours? (fallback for API failures)
-        local marker_age=$(($(date +%s) - $(stat -c %Y "$marker_file" 2>/dev/null || echo 0)))
-        if [[ $marker_age -gt 14400 ]]; then
-          echo "Marker $job_id is stale (age: ${marker_age}s > 4h)"
-          return 1
-        fi
-
-        # Primary check: Query GitLab API for job status
-        # Active statuses: created, pending, running
-        status=$(curl -sf -H "PRIVATE-TOKEN: ${CI_JOB_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/jobs/${job_id}" 2>/dev/null \
-          | grep -o '"status":"[^"]*"' | cut -d'"' -f4)
-
-        case "$status" in
-          created|pending|running) return 0 ;;
-          success|failed|canceled|skipped) return 1 ;;
-          *) return 0 ;;
-        esac
-      }
-
-      # Remove stale consumer markers (jobs that are no longer running)
-      if [[ -d "${DATA_CACHE_DIR}/consumers" ]]; then
-        for marker in "${DATA_CACHE_DIR}/consumers"/*; do
-          [[ -f "$marker" ]] || continue
-          consumer_job_id=$(basename "$marker")
-          # Skip our own marker (already removed above)
-          [[ "$consumer_job_id" == "$CI_JOB_ID" ]] && continue
-          # Check if job is still alive
-          if ! job_is_alive "$consumer_job_id" "$marker"; then
-            echo "Removing stale consumer marker: $consumer_job_id (job no longer running)"
-            rm -f "$marker"
-          fi
-        done
+      # The lock release above MUST be the first command and separate: it has to happen even if this
+      # cleanup fails, or concurrent pipelines wait for a lock nobody releases
+      # cleanup-tree keeps the tree while another job writes it, waits for it or reads it
+      CACHE_MANAGER="/tmp/cache-manager.sh"
+      if [[ ! -x "$CACHE_MANAGER" ]]; then
+        curl -fsSL "https://gitlab.syncad.com/hive/common-ci-configuration/-/raw/${COMMON_CI_REF}/scripts/cache-manager.sh" -o "$CACHE_MANAGER" && chmod +x "$CACHE_MANAGER"
       fi
-
-      # Only cleanup extracted directory if:
-      # 1. A tar cache exists (data is preserved)
-      # 2. No other jobs are waiting for or using this data
-      CACHE_TAR="/cache/hive_${HIVE_COMMIT}.tar"
-      if [[ -f "$CACHE_TAR" ]] && [[ -d "${DATA_CACHE_DIR}" ]]; then
-        # Check if any consumers remain
-        CONSUMER_COUNT=$(find "${DATA_CACHE_DIR}/consumers" -type f 2>/dev/null | wc -l)
-        if [[ "$CONSUMER_COUNT" -eq 0 ]]; then
-          echo "No consumers remaining, cleaning up: ${DATA_CACHE_DIR}"
-          rmdir "${DATA_CACHE_DIR}/consumers" 2>/dev/null || true
-          sudo rm -rf "${DATA_CACHE_DIR}" 2>/dev/null || rm -rf "${DATA_CACHE_DIR}" 2>/dev/null || true
-        else
-          echo "Skipping cleanup: $CONSUMER_COUNT active consumer(s) still registered"
-          ls -la "${DATA_CACHE_DIR}/consumers/" 2>/dev/null || true
-        fi
+      if [[ -x "$CACHE_MANAGER" ]]; then
+        "$CACHE_MANAGER" cleanup-tree hive "${HIVE_COMMIT}" "${DATA_CACHE_DIR}" || echo "WARNING: ${DATA_CACHE_DIR} was not cleaned up"
+      else
+        echo "Skipping cleanup of ${DATA_CACHE_DIR}: no cache-manager"
       fi
   artifacts:
     reports:
