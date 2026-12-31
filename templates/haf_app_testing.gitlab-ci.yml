@@ -1003,6 +1003,11 @@ include:
       echo "CI healthcheck override: interval=5s for services: ${CI_FAST_HEALTHCHECK_SERVICES:-haf}"
 
 # Fetch HAF replay data from local cache or NFS (simple version)
+# Uses the shared tree ${DATA_CACHE_HAF_PREFIX}_${HAF_COMMIT} only after cache-manager check-local
+# or get succeeded: both check it under its lock and register the job as a reader, which keeps
+# cleanup-tree from deleting it (docs/cache-manager.md, "Readers and cleanup").
+# Fails when neither a complete local tree nor a stored cache exists, or when another job is
+# still writing the tree after CACHE_EXTRACT_LOCK_TIMEOUT.
 # Requires: HAF_COMMIT, DATA_CACHE_HAF_PREFIX variables
 # Use: !reference [.haf_app_fetch_haf_cache, script]
 .haf_app_fetch_haf_cache:
@@ -1010,17 +1015,22 @@ include:
     - |
       echo -e "\e[0Ksection_start:$(date +%s):haf_cache[collapsed=true]\r\e[0KFetching HAF replay data..."
       LOCAL_HAF_CACHE="${DATA_CACHE_HAF_PREFIX}_${HAF_COMMIT}"
-      if [[ -d "${LOCAL_HAF_CACHE}/datadir" ]]; then
+      # Fetch cache-manager if not already present
+      if [[ ! -x "$CACHE_MANAGER" ]]; then
+        curl -fsSL "https://gitlab.syncad.com/hive/common-ci-configuration/-/raw/${CACHE_MANAGER_REF:-develop}/scripts/cache-manager.sh" -o "$CACHE_MANAGER"
+        chmod +x "$CACHE_MANAGER"
+      fi
+      if "$CACHE_MANAGER" check-local "${LOCAL_HAF_CACHE}"; then
         echo "Local HAF cache found at ${LOCAL_HAF_CACHE}"
       else
-        echo "Local HAF cache not found, fetching from NFS..."
-        # Fetch cache-manager if not already present
-        if [[ ! -x "$CACHE_MANAGER" ]]; then
-          curl -fsSL "https://gitlab.syncad.com/hive/common-ci-configuration/-/raw/${CACHE_MANAGER_REF:-develop}/scripts/cache-manager.sh" -o "$CACHE_MANAGER"
-          chmod +x "$CACHE_MANAGER"
-        fi
-        if "$CACHE_MANAGER" get haf "${HAF_COMMIT}" "${LOCAL_HAF_CACHE}"; then
-          echo "Fetched HAF replay data from NFS cache"
+        echo "No complete local HAF cache at ${LOCAL_HAF_CACHE}, fetching it with cache-manager..."
+        GET_STATUS=0
+        "$CACHE_MANAGER" get haf "${HAF_COMMIT}" "${LOCAL_HAF_CACHE}" || GET_STATUS=$?
+        if [[ $GET_STATUS -eq 0 ]]; then
+          echo "HAF replay data ready at ${LOCAL_HAF_CACHE}"
+        elif [[ $GET_STATUS -eq 2 ]]; then
+          echo "ERROR: another job is still extracting the HAF cache into ${LOCAL_HAF_CACHE} or replaying there. Retry the job once it finishes."
+          exit 1
         else
           echo "ERROR: Failed to fetch HAF replay data from NFS cache"
           exit 1
