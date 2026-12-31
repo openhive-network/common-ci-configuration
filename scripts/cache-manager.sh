@@ -30,8 +30,8 @@
 #   CACHE_LOCAL_MAX_GB    - Max local cache size (default: 3000)
 #   CACHE_MAX_AGE_DAYS    - Max cache age (default: 30)
 #   CACHE_LOCK_TIMEOUT    - Lock timeout in seconds for NFS/tar writes (default: 120)
-#   CACHE_EXTRACT_LOCK_TIMEOUT - Seconds get waits for another job's extraction into the
-#                           same destination (default: 3600)
+#   CACHE_EXTRACT_LOCK_TIMEOUT - Seconds get waits for another job's extraction or replay in
+#                           the same destination (default: 3600)
 #   CACHE_QUIET           - Suppress verbose output (default: false)
 #   SHARED_BLOCK_LOG_LOCAL - Local block_log path (default: /blockchain/block_log_5m)
 #   SHARED_BLOCK_LOG_NFS   - NFS block_log path (default: /nfs/ci-cache/hive/blockchain/block_log_5m)
@@ -44,7 +44,7 @@
 # any other non-zero value the cache was not stored or not pushed to NFS.
 #
 # Exit status of get: 0 cache ready at <local-dest>, 2 another job's extraction into
-# <local-dest> was still running after CACHE_EXTRACT_LOCK_TIMEOUT (not a miss: do not
+# <local-dest>, or its replay there, was still running after CACHE_EXTRACT_LOCK_TIMEOUT (not a miss: do not
 # rebuild into <local-dest>), any other non-zero value a miss or failure.
 #
 # Exit status of check-local: 0 when <local-dest> holds a complete tree with datadir/status 0
@@ -112,9 +112,14 @@ CACHE_COMPLETION_MARKER=".extraction_complete"
 # still carries it was left by an interrupted extraction, not produced by a replay
 _EXTRACTION_STARTED_MARKER=".extraction_started"
 
+# A replay_running older than this was left by a dead job; build_data.sh uses the same age
+_STALE_REPLAY_SECONDS=3600
+_REPLAY_POLL_SECONDS=5
+
 EXIT_EXTRACTION_IN_PROGRESS=2
 EXIT_STORED_NOT_INDEXED=3
 _LOCK_WAIT_TIMED_OUT=75
+_REPLAY_IN_PROGRESS=76
 
 # Per-run state of a cache directory that must not travel inside a cache tar:
 # a replay_running extracted with its original mtime looks like a stale replay lock to
@@ -197,8 +202,8 @@ _validate_extraction() {
 _touch_lock() {
     local lockfile="$1"
     if [[ ! -f "$lockfile" ]]; then
-        # Create new lock file with 666 permissions
-        install -m 666 /dev/null "$lockfile" 2>/dev/null || touch "$lockfile" 2>/dev/null || true
+        # Not install(1): it replaces a file another job created, and may have locked, meanwhile
+        (umask 000 && : >> "$lockfile") 2>/dev/null || true
     else
         # Update timestamp, fix permissions if we can
         touch "$lockfile" 2>/dev/null || true
@@ -804,6 +809,31 @@ _remove_tree() {
     [[ ! -e "$dir" ]]
 }
 
+# Empty an extraction destination, keeping consumers/: its markers belong to jobs that are
+# waiting for this tree and must still keep a finishing job from cleaning it up
+_clear_destination() {
+    local dest_dir="$1"
+    if [[ -z "$(ls -A "${dest_dir}/consumers" 2>/dev/null)" ]]; then
+        _remove_tree "$dest_dir"
+        return
+    fi
+    local -a leftovers=("$dest_dir" -mindepth 1 -maxdepth 1 ! -name consumers)
+    sudo find "${leftovers[@]}" -exec rm -rf {} + 2>/dev/null || find "${leftovers[@]}" -exec rm -rf {} + 2>/dev/null || true
+    [[ -w "$dest_dir" ]] || sudo chown "$(id -u)" "$dest_dir" 2>/dev/null || true
+    [[ -w "$dest_dir" ]] && [[ -z "$(find "${leftovers[@]}" 2>/dev/null)" ]]
+}
+
+# Does another job's replay_running protect the tree? build_data.sh creates it before a replay
+# and that job's after_script removes it once the job has stored the tree.
+_replay_in_progress() {
+    local lock_file="$1/replay_running" mtime
+    mtime=$(stat -c %Y "$lock_file" 2>/dev/null) || return 1
+    if [[ -n "${CI_JOB_ID:-}" ]] && [[ "$(cat "$lock_file" 2>/dev/null)" == "$CI_JOB_ID" ]]; then
+        return 1
+    fi
+    [[ $(($(date +%s) - mtime)) -le $_STALE_REPLAY_SECONDS ]]
+}
+
 # Log the owner and mode of the first path tar reported, or of its nearest ancestor this
 # job can inspect when the path itself is unreachable (e.g. under a 0700 directory)
 _log_tar_failure() {
@@ -880,7 +910,7 @@ _extract_locked() {
         return 0
     fi
 
-    # A datadir without marker is an interrupted extraction or a replay; its subdirectories
+    # A datadir without marker is an interrupted extraction or an ended replay; its subdirectories
     # may belong to another uid even when the top level is writable, so it is removed whole
     if [[ -d "$dest_dir" ]]; then
         local needs_cleanup=false
@@ -894,7 +924,7 @@ _extract_locked() {
             _log "Incomplete extraction detected (missing completion marker), cleaning up"
             needs_cleanup=true
         fi
-        if [[ "$needs_cleanup" == true ]] && ! _remove_tree "$dest_dir"; then
+        if [[ "$needs_cleanup" == true ]] && ! _clear_destination "$dest_dir"; then
             _error "Failed to clean up stale extraction at ${dest_dir} (files owned by another uid, e.g. postgres 105, and no sudo)"
             return 1
         fi
@@ -903,6 +933,8 @@ _extract_locked() {
         _error "mkdir -p ${dest_dir} failed"
         return 1
     fi
+    # Left by a dead job, or by this one
+    rm -f "${dest_dir}/replay_running"
     if ! : > "${dest_dir}/${_EXTRACTION_STARTED_MARKER}"; then
         _error "Cannot write ${dest_dir}/${_EXTRACTION_STARTED_MARKER}"
         return 1
@@ -913,11 +945,12 @@ _extract_locked() {
     _log "Extracting ($(awk -v b="$tar_size" 'BEGIN { printf "%.2f", b / 1073741824 }')GB) to: $dest_dir"
     tar_errors=$(mktemp)
     extract_start=$(date +%s.%N)
-    if ! tar xf "$LOCAL_TAR_FILE" -C "$dest_dir" 2>"$tar_errors"; then
+    # Tars stored before replay_running was excluded still carry it
+    if ! tar xf "$LOCAL_TAR_FILE" --exclude=./replay_running -C "$dest_dir" 2>"$tar_errors"; then
         _error "tar extraction of $LOCAL_TAR_FILE failed"
         _log_tar_failure "$dest_dir" "$tar_errors"
         rm -f "$tar_errors"
-        if _remove_tree "$dest_dir"; then
+        if _clear_destination "$dest_dir"; then
             _log "Removed partial extraction: $dest_dir"
         else
             _error "Could not remove partial extraction: $dest_dir"
@@ -928,8 +961,6 @@ _extract_locked() {
     rm -f "$tar_errors"
     _log "Extraction completed in $(_seconds_since "$extract_start")s"
 
-    # Tars stored before replay_running was excluded still carry it
-    rm -f "${dest_dir}/replay_running"
     _fix_extracted_tree "$cache_type" "$dest_dir" "$block_log_source_dir"
 
     # Must be the LAST step - if we get here, the cache is valid
@@ -1057,31 +1088,52 @@ cmd_get() {
     # Extraction, post-extraction fixes and the completion marker all happen under one hold
     # of the destination lock: a waiter that acquired it in between would otherwise see a
     # datadir without marker and wipe the tree the first job is about to finish.
-    local dest_lock="${local_dest}.lock"
+    # The lock file is never removed, however old: the kernel drops the lock of a dead job, and
+    # a recreated file would let two jobs hold "the" lock at once.
+    local dest_lock="${local_dest%/}.lock"
     _touch_lock "$dest_lock"
-
-    # Check for stale locks before attempting to acquire
-    # Note: _check_stale_lock returns 1 if not stale, which would trigger errexit
-    _check_stale_lock "$dest_lock" || true
 
     local block_log_source_dir=""
     case "$cache_type" in
         hive|haf*) block_log_source_dir=$(_block_log_source_dir) || true ;;
     esac
 
-    local wait_start extract_status=0
+    # replay_running is only looked at under the lock and never waited for while holding it:
+    # its owner may be waiting for the lock (docs/cache-manager.md, "Replay and extraction locks")
+    local wait_start extract_status deadline remaining replay_logged=false
     wait_start=$(date +%s.%N)
-    (
-        flock -x -w "$CACHE_EXTRACT_LOCK_TIMEOUT" 9 || exit "$_LOCK_WAIT_TIMED_OUT"
-        _extract_locked "$cache_type" "$local_dest" "$block_log_source_dir" "$wait_start"
-    ) 9>>"$dest_lock" || extract_status=$?
+    deadline=$(($(date +%s) + CACHE_EXTRACT_LOCK_TIMEOUT))
+    while true; do
+        extract_status=0
+        remaining=$((deadline - $(date +%s)))
+        (
+            flock -x -w "$((remaining > 0 ? remaining : 0))" 9 || exit "$_LOCK_WAIT_TIMED_OUT"
+            if _replay_in_progress "$local_dest"; then
+                # Keeps the replaying job's after_script from cleaning up the tree we wait for
+                { mkdir -p "${local_dest}/consumers" && touch "${local_dest}/consumers/${CI_JOB_ID:-$$}"; } 2>/dev/null \
+                    || _log "Cannot register as a consumer of $local_dest"
+                exit "$_REPLAY_IN_PROGRESS"
+            fi
+            _extract_locked "$cache_type" "$local_dest" "$block_log_source_dir" "$wait_start"
+        ) 9>>"$dest_lock" || extract_status=$?
 
-    if [[ $extract_status -eq $_LOCK_WAIT_TIMED_OUT ]]; then
-        if [[ -d "${local_dest}/datadir" ]] && _is_extraction_complete "$local_dest"; then
+        [[ $extract_status -eq $_REPLAY_IN_PROGRESS ]] && [[ $(date +%s) -lt $deadline ]] || break
+        if [[ "$replay_logged" == false ]]; then
+            _log "Job $(cat "${local_dest}/replay_running" 2>/dev/null || true) is replaying in $local_dest or storing the result, waiting for it"
+            replay_logged=true
+        fi
+        sleep "$_REPLAY_POLL_SECONDS"
+    done
+
+    if [[ $extract_status -eq $_REPLAY_IN_PROGRESS ]]; then
+        _error "Timed out after ${CACHE_EXTRACT_LOCK_TIMEOUT}s waiting for the replay in $local_dest; another job's replay is still in progress (not a cache miss)"
+        return "$EXIT_EXTRACTION_IN_PROGRESS"
+    elif [[ $extract_status -eq $_LOCK_WAIT_TIMED_OUT ]]; then
+        if ! _replay_in_progress "$local_dest" && [[ -d "${local_dest}/datadir" ]] && _is_extraction_complete "$local_dest"; then
             _log "Lock wait timed out, but another job's extraction into $local_dest has completed"
             extract_status=0
         else
-            _error "Timed out after ${CACHE_EXTRACT_LOCK_TIMEOUT}s waiting for the extraction lock on $local_dest; another job's extraction is still in progress (not a cache miss)"
+            _error "Timed out after ${CACHE_EXTRACT_LOCK_TIMEOUT}s waiting for the extraction lock on $local_dest; another job's extraction or replay is still in progress (not a cache miss)"
             return "$EXIT_EXTRACTION_IN_PROGRESS"
         fi
     elif [[ $extract_status -ne 0 ]]; then
@@ -1117,7 +1169,7 @@ _is_local_tree_complete() {
 # CHECK-LOCAL: is <local-dest> a complete tree that can be used without get?
 cmd_check_local() {
     local local_dest="$1"
-    local dest_lock="${local_dest}.lock"
+    local dest_lock="${local_dest%/}.lock"
 
     [[ -f "${local_dest}/datadir/status" ]] || return 1
 
@@ -1183,13 +1235,10 @@ cmd_put() {
             return 1
         fi
 
-        local dest_lock="${local_source}.lock"
+        # As in get, this lock file is never removed
+        local dest_lock="${local_source%/}.lock"
         mkdir -p "$local_source"
         _touch_lock "$dest_lock"
-
-        # Check for stale locks before attempting to acquire
-        # Note: _check_stale_lock returns 1 if not stale, which would trigger errexit
-        _check_stale_lock "$dest_lock" || true
 
         _log "Acquiring exclusive lock for local cache copy..."
         local copy_start=$(date +%s.%N)
