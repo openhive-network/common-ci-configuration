@@ -289,8 +289,7 @@ No lock is held while a job reads a tree, so readers register instead: `DATA_CAC
 `cleanup-tree` takes `DATA_CACHE.lock` without waiting and, under that one hold, looks at `replay_running` and `consumers/` and deletes the tree. It skips the tree when the lock is held, another job owns a `replay_running` that is not stale, or a marker still counts. A marker ends when:
 
 - its job's `after_script` removes it (the prepare templates only), or
-- GitLab reports the job as `success`, `failed`, `canceled` or `skipped`. The query goes to the cleaning job's own project; a job of another project, or a request GitLab refuses, counts as running, or
-- it is 4 h old.
+- it is 4 h old. This is the only end of a marker its job did not remove: `cleanup-tree` does not ask GitLab whether the job has ended, as a job token cannot be relied on to read job statuses. Such a marker can keep a tree on the builder's disk for up to 4 h after its job.
 
 A tree kept for its readers is deleted by a later prepare job of the same commit, or by `cleanup-orphans` once nobody has registered in it for the age limit.
 
