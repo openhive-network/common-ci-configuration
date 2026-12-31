@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Self
 
 import pytest
 
@@ -33,7 +33,7 @@ def _wait_for(condition: Callable[[], bool], what: str) -> None:
 class _Builder:
     """One builder's cache directory, with a replay and a tar the test holds until released."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self: Self, tmp_path: Path) -> None:
         self.tmp_path = tmp_path
         self.data_cache = tmp_path / "cache"
         self.lock = self.data_cache / "replay_running"
@@ -70,7 +70,7 @@ class _Builder:
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content.encode()))
 
-    def _start(self, job_id: str, command: "list[str]", **extra_env: str) -> "subprocess.Popen[str]":
+    def _start(self: Self, job_id: str, command: "list[str]", **extra_env: str) -> "subprocess.Popen[str]":
         env = {**self.env, "CI_JOB_ID": job_id, "LOG_FILE": str(self.tmp_path / f"{job_id}.log"), **extra_env}
         with self.output(job_id).open("w") as output:
             run = subprocess.Popen(["bash", *command], env=env, cwd=self.tmp_path,
@@ -78,20 +78,20 @@ class _Builder:
         self.runs.append(run)
         return run
 
-    def output(self, job_id: str) -> Path:
+    def output(self: Self, job_id: str) -> Path:
         return self.tmp_path / f"{job_id}.out"
 
-    def build_data(self, job_id: str, **extra_env: str) -> "subprocess.Popen[str]":
+    def build_data(self: Self, job_id: str, **extra_env: str) -> "subprocess.Popen[str]":
         return self._start(job_id, [str(BUILD_DATA), "img:tag", f"--data-cache={self.data_cache}",
                                     f"--run-script={self.tmp_path / 'run_hived_img.sh'}"], **extra_env)
 
-    def get(self, job_id: str, **extra_env: str) -> "subprocess.Popen[str]":
+    def get(self: Self, job_id: str, **extra_env: str) -> "subprocess.Popen[str]":
         return self._start(job_id, [str(CACHE_MANAGER), "get", "myapp", "key1", str(self.data_cache)], **extra_env)
 
-    def origin(self) -> str:
+    def origin(self: Self) -> str:
         return (self.data_cache / "datadir" / "origin").read_text()
 
-    def tree(self, status: str, replay_owner: str = "") -> None:
+    def tree(self: Self, status: str, replay_owner: str = "") -> None:
         """A tree an earlier replay left."""
         (self.data_cache / "datadir").mkdir(parents=True)
         (self.data_cache / "datadir" / "status").write_text(f"{status}\n")
