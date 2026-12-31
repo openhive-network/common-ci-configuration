@@ -114,13 +114,39 @@ On NFS cache hit, the tar is also copied to local cache for future use on the sa
 
 An extraction writes `.extraction_started` before the tar and removes it after the completion marker, so a tree still carrying it was left by an interrupted extraction.
 
+On success `get` registers the job in `<local-dest>/consumers/`, see [Readers and cleanup](#readers-and-cleanup).
+
 ### check-local
 
 ```bash
 cache-manager.sh check-local <local-dest>
 ```
 
-Tells whether `<local-dest>` already holds a usable tree, so the caller can skip `get`. Exits `0` when `datadir/status` is `0` and the tree is either a complete extraction (`.extraction_complete` present) or a finished replay (no `.extraction_started` either: `build_data.sh` writes `status` only after the replay ends and never removes a datadir whose status is `0`). The test runs under a shared lock on `<local-dest>.lock`, taken without waiting: while another job's `get` holds it exclusively, `check-local` exits `1` at once, and the caller's `get` then waits for that extraction and reuses it (or exits `2`). A `datadir/status` of `0` alone is not enough, since a cache tar can place it long before the rest of the datadir. The `prepare_haf_data`/`prepare_hived_data` templates run it as their step 1.
+Tells whether `<local-dest>` already holds a usable tree, so the caller can skip `get`. Exits `0` when `datadir/status` is `0` and the tree is either a complete extraction (`.extraction_complete` present) or a finished replay (no `.extraction_started` either: `build_data.sh` writes `status` only after the replay ends and never removes a datadir whose status is `0`). The test runs under a shared lock on `<local-dest>.lock`, taken without waiting: while another job's `get` holds it exclusively, or another job's `replay_running` is there, `check-local` exits `1` at once, and the caller's `get` then waits for that job and reuses its tree (or exits `2`). On a hit it registers the job as a reader (see [Readers and cleanup](#readers-and-cleanup)). A `datadir/status` of `0` alone is not enough, since a cache tar can place it long before the rest of the datadir. The `prepare_haf_data`/`prepare_hived_data` templates run it as their step 1.
+
+### register
+
+```bash
+cache-manager.sh register <local-dest>
+```
+
+Registers the job as a reader of a tree it validates and reads without `get` or `check-local`, as `haf-app-tools/scripts/copy_datadir.sh` does. Exits `1` when there is no `datadir/` or the job could not be registered.
+
+### finish-replay
+
+```bash
+cache-manager.sh finish-replay <cache-type> <local-source>
+```
+
+Run by the job that replayed `<local-source>`, after its `put` stored the tree (exit `0` or `3`) and before its `after_script` releases `replay_running`. Applies the fixes an extraction applies (block_log links, relative `pg_tblspc` links, `pgdata` mode and owner) and writes `.extraction_complete`, so that the next `get` reuses the tree instead of extracting over it. It does so only while the job's own `replay_running`, no older than 3600 s, keeps readers out; for any other tree it changes nothing and exits `0`. When a fix fails it writes no marker and exits `1`, and the next `get` extracts the tar over the tree.
+
+### cleanup-tree
+
+```bash
+cache-manager.sh cleanup-tree <cache-type> <cache-key> <local-dest>
+```
+
+Deletes an extracted or replayed tree whose local tar (`/cache/<type>_<key>.tar`) exists, unless another job uses it, see [Readers and cleanup](#readers-and-cleanup). Skipping is not an error (exit `0`); the log says why. The `after_script` of the `prepare_*_data` templates runs it.
 
 ### put
 
@@ -145,6 +171,7 @@ This "local-first" approach ensures the builder always has a local cache after P
 - Skips if cache already exists on NFS (but ensures local copy exists)
 - Uses atomic rename (`.tmp` → `.tar`) to prevent partial writes
 - Excludes `datadir/blockchain` from hive/haf caches (jobs use local block_log mount)
+- Leaves the `pgdata` mode of a complete tree alone when its tar already exists: `get` hands such a tree to other jobs as it is
 - Excludes per-run state from every cache: `replay_running` (extracted with its original mtime it would look like a stale replay lock to `build_data.sh`), `consumers/`, `.extraction_complete` and `.extraction_started`. `get` does not extract a `replay_running` that older tars still carry.
 
 ### cleanup
@@ -222,7 +249,7 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 |------|------|------|---------|
 | Tar lock | `<cache>.tar.lock` | Exclusive (`-x`) for PUT, Shared (`-s`) for GET | Serialize tar archive access |
 | Global lock | `.lru/global_lock` | Exclusive | LRU index (`.lru/index`) updates |
-| Destination lock | `<local-dest>.lock` | Exclusive for `get`, `put --copy-from` and `build_data.sh`; Shared, without waiting, for `check-local` | One writer in the extracted tree |
+| Destination lock | `<local-dest>.lock` | Exclusive for `get`, `put --copy-from`, `finish-replay` and `build_data.sh`; Exclusive, without waiting, for `cleanup-tree`; Shared for `register` and, without waiting, `check-local` | One writer in the extracted tree |
 
 ### Replay and extraction locks
 
@@ -230,7 +257,7 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 
 | Lock | Kind | Held |
 |------|------|------|
-| `DATA_CACHE.lock` | flock, beside the tree | by `get` for the whole extraction; by `build_data.sh` from before it inspects the tree until it exits, so through the replay. The kernel releases it when the holder dies. |
+| `DATA_CACHE.lock` | flock, beside the tree | by `get` for the whole extraction; by `build_data.sh` from before it inspects the tree until it exits, so through the replay; by `finish-replay` and `cleanup-tree` while they change or delete the tree. The kernel releases it when the holder dies. |
 | `DATA_CACHE/replay_running` | file holding the owner's job id | from the claim in `build_data.sh` until the job's `after_script` removes it, so also while `put` stores the tree. Older than 3600 s it counts as left by a dead job; its age restarts when the replay ends. |
 
 **Lock order:**
@@ -242,7 +269,7 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 **What each side does after waiting:**
 
 - `build_data.sh` reuses a tree whose `datadir/status` is `0`, unless it is an interrupted extraction (`.extraction_started` without `.extraction_complete`). Otherwise it deletes the tree, with both markers, and replays.
-- `get` reuses a complete extraction. It re-extracts over the tree of an ended replay once `replay_running` is released, as that tree has no completion marker. While it waits for `replay_running` it registers in `consumers/`, so the replaying job does not clean the directory up.
+- `get` reuses a complete extraction, and a replay its job marked with `finish-replay`. It re-extracts over the tree of any other ended replay (its `put` or a fix failed, or its job ran no `finish-replay`) once `replay_running` is released, as that tree has no completion marker. It never applies the fixes itself: other jobs may already be reading the tree. While it waits for `replay_running` it registers in `consumers/`, so the replaying job does not clean the directory up.
 
 **Timeouts are errors.** `build_data.sh` exits 1 when it has waited `MAX_LOCK_WAIT` (default 3600 s) for one holder of either lock, and `get` exits 2 after `CACHE_EXTRACT_LOCK_TIMEOUT` in total. Neither deletes the tree. A dead job's `replay_running` is taken over by age only. `get` waits through a whole replay, so do not set its timeout below the duration of one.
 
@@ -252,6 +279,22 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 
 - An older `build_data.sh` looks at `DATA_CACHE.lock` once, before it waits for `replay_running`, or not at all. It can delete a tree being extracted.
 - An older `get` honours `DATA_CACHE.lock`, so it waits during a current replay, but it ignores `replay_running` and can delete the tree while the replaying job is still storing it.
+
+- An older `get`, `build_data.sh` or `copy_datadir.sh` does not register every reader, and an older prepare template cleans up without the lock.
+
+### Readers and cleanup
+
+No lock is held while a job reads a tree, so readers register instead: `DATA_CACHE/consumers/<job id>`. `get` (while it waits for a replay, and again on success), a `check-local` hit, `register` and `build_data.sh` create the marker under `DATA_CACHE.lock`. A job that cannot create it logs a warning and goes on unprotected.
+
+`cleanup-tree` takes `DATA_CACHE.lock` without waiting and, under that one hold, looks at `replay_running` and `consumers/` and deletes the tree. It skips the tree when the lock is held, another job owns a `replay_running` that is not stale, or a marker still counts. A marker ends when:
+
+- its job's `after_script` removes it (the prepare templates only), or
+- GitLab reports the job as `success`, `failed`, `canceled` or `skipped`. The query goes to the cleaning job's own project; a job of another project, or a request GitLab refuses, counts as running, or
+- it is 4 h old.
+
+A tree kept for its readers is deleted by a later prepare job of the same commit, or by `cleanup-orphans` once nobody has registered in it for the age limit.
+
+`get` replaces an unmarked tree without looking at `consumers/`.
 
 ### Lock Holder Info
 
