@@ -106,11 +106,11 @@ Retrieves a cache entry. Search order:
 
 On NFS cache hit, the tar is also copied to local cache for future use on the same builder.
 
-**Locking:** Extraction holds an exclusive lock on `<local-dest>.lock` from the check for an existing extraction through the tar, the post-extraction fixes and the `.extraction_complete` marker. A second job extracting the same cache on the builder waits for it (up to `CACHE_EXTRACT_LOCK_TIMEOUT`, default 3600 s, sized for a full multi-GB HAF extraction) and then reuses the result ("Cache already extracted by another job"). If the wait times out, `get` re-checks for the completion marker before giving up.
+**Locking:** Extraction holds an exclusive lock on `<local-dest>.lock` from the check for an existing extraction through the tar, the post-extraction fixes and the `.extraction_complete` marker. A second job extracting the same cache on the builder waits for it (up to `CACHE_EXTRACT_LOCK_TIMEOUT`, default 3600 s, sized for a full multi-GB HAF extraction) and then reuses the result ("Cache already extracted by another job"). If the wait times out, `get` re-checks for the completion marker before giving up. `get` also waits, within the same timeout, while another job replays in `<local-dest>` or stores the result, see [Replay and extraction locks](#replay-and-extraction-locks).
 
-**Exit status:** `0` the cache is ready at `<local-dest>`; `2` another job's extraction into `<local-dest>` was still running when the wait timed out. That is not a miss: the caller must not rebuild (replay) into `<local-dest>`, since that deletes the other job's tree. Any other non-zero status is a miss or a failure.
+**Exit status:** `0` the cache is ready at `<local-dest>`; `2` another job's extraction into `<local-dest>`, or its replay there, was still running when the wait timed out. That is not a miss: the caller must not rebuild (replay) into `<local-dest>`, since that deletes the other job's tree. Any other non-zero status is a miss or a failure.
 
-**Stale and failed extractions:** a `<local-dest>` with a `datadir/` but no completion marker (an interrupted extraction or a replay, possibly with subdirectories owned by another uid) is removed before extracting. When tar fails, `get` logs the job uid and the owner and mode of the first path tar reported (or its nearest inspectable ancestor), and removes the partial tree under the lock.
+**Stale and failed extractions:** a `<local-dest>` with a `datadir/` but no completion marker (an interrupted extraction or an ended replay, possibly with subdirectories owned by another uid) is emptied before extracting; only `consumers/`, the markers of jobs waiting for the tree, is kept. When tar fails, `get` logs the job uid and the owner and mode of the first path tar reported (or its nearest inspectable ancestor), and removes the partial tree under the lock.
 
 An extraction writes `.extraction_started` before the tar and removes it after the completion marker, so a tree still carrying it was left by an interrupted extraction.
 
@@ -145,7 +145,7 @@ This "local-first" approach ensures the builder always has a local cache after P
 - Skips if cache already exists on NFS (but ensures local copy exists)
 - Uses atomic rename (`.tmp` → `.tar`) to prevent partial writes
 - Excludes `datadir/blockchain` from hive/haf caches (jobs use local block_log mount)
-- Excludes per-run state from every cache: `replay_running` (extracted with its original mtime it would look like a stale replay lock to `build_data.sh`), `consumers/`, `.extraction_complete` and `.extraction_started`. `get` also removes a `replay_running` that older tars still carry.
+- Excludes per-run state from every cache: `replay_running` (extracted with its original mtime it would look like a stale replay lock to `build_data.sh`), `consumers/`, `.extraction_complete` and `.extraction_started`. `get` does not extract a `replay_running` that older tars still carry.
 
 ### cleanup
 
@@ -222,6 +222,36 @@ Returns 0 if running on a fast builder (AMD 5950/5900/EPYC). Used for job schedu
 |------|------|------|---------|
 | Tar lock | `<cache>.tar.lock` | Exclusive (`-x`) for PUT, Shared (`-s`) for GET | Serialize tar archive access |
 | Global lock | `.lru/global_lock` | Exclusive | LRU index (`.lru/index`) updates |
+| Destination lock | `<local-dest>.lock` | Exclusive for `get`, `put --copy-from` and `build_data.sh`; Shared, without waiting, for `check-local` | One writer in the extracted tree |
+
+### Replay and extraction locks
+
+`scripts/build_data.sh` replays into the same directory (`DATA_CACHE`) that `get` extracts into. Two locks keep them apart, and jobs of different projects share both:
+
+| Lock | Kind | Held |
+|------|------|------|
+| `DATA_CACHE.lock` | flock, beside the tree | by `get` for the whole extraction; by `build_data.sh` from before it inspects the tree until it exits, so through the replay. The kernel releases it when the holder dies. |
+| `DATA_CACHE/replay_running` | file holding the owner's job id | from the claim in `build_data.sh` until the job's `after_script` removes it, so also while `put` stores the tree. Older than 3600 s it counts as left by a dead job; its age restarts when the replay ends. |
+
+**Lock order:**
+
+1. Take `DATA_CACHE.lock`.
+2. While holding it, look at `replay_running`. `build_data.sh` creates it under the short-lived guard `DATA_CACHE.replay_claim`, which also serializes it with older versions of the script.
+3. If another job owns `replay_running`, release `DATA_CACHE.lock`, sleep, and start again at 1. Never wait for `replay_running` while holding `DATA_CACHE.lock`: that would keep its owner from taking it.
+
+**What each side does after waiting:**
+
+- `build_data.sh` reuses a tree whose `datadir/status` is `0`, unless it is an interrupted extraction (`.extraction_started` without `.extraction_complete`). Otherwise it deletes the tree, with both markers, and replays.
+- `get` reuses a complete extraction. It re-extracts over the tree of an ended replay once `replay_running` is released, as that tree has no completion marker. While it waits for `replay_running` it registers in `consumers/`, so the replaying job does not clean the directory up.
+
+**Timeouts are errors.** `build_data.sh` exits 1 when it has waited `MAX_LOCK_WAIT` (default 3600 s) for one holder of either lock, and `get` exits 2 after `CACHE_EXTRACT_LOCK_TIMEOUT` in total. Neither deletes the tree. A dead job's `replay_running` is taken over by age only. `get` waits through a whole replay, so do not set its timeout below the duration of one.
+
+**Lock files are never removed** (`DATA_CACHE.lock`, `DATA_CACHE.replay_claim`): a job may have the file open and be about to lock it, and a recreated file would let two jobs hold the lock at once. The stale lock handling below does not apply to them.
+
+**Older versions:** jobs whose `COMMON_CI_REF` pins an older version share the directory too. A current job waits for them, as they use the same locks, but it cannot protect a tree from them:
+
+- An older `build_data.sh` looks at `DATA_CACHE.lock` once, before it waits for `replay_running`, or not at all. It can delete a tree being extracted.
+- An older `get` honours `DATA_CACHE.lock`, so it waits during a current replay, but it ignores `replay_running` and can delete the tree while the replaying job is still storing it.
 
 ### Lock Holder Info
 
@@ -254,7 +284,7 @@ The `docker-builder` and `docker-dind` images already include util-linux.
 
 ### Stale Lock Detection
 
-Jobs can be canceled mid-operation, leaving lock files behind. The script handles this:
+Jobs can be canceled mid-operation, leaving lock files behind. The script handles this for the NFS tar locks (never for `<local-dest>.lock`, see [Replay and extraction locks](#replay-and-extraction-locks)):
 
 1. **Age check:** Lock files older than `CACHE_STALE_LOCK_MINUTES` (default: 10) are considered potentially stale
 
@@ -369,7 +399,7 @@ All WAL files are kept in the cache. Previously there was an attempt to exclude 
 | `CACHE_MAX_SIZE_GB` | `2000` | Max total NFS cache size |
 | `CACHE_MAX_AGE_DAYS` | `30` | Max cache age for eviction |
 | `CACHE_LOCK_TIMEOUT` | `120` | Lock timeout in seconds for NFS and tar writes |
-| `CACHE_EXTRACT_LOCK_TIMEOUT` | `3600` | Seconds `get` waits for another job's extraction into the same destination |
+| `CACHE_EXTRACT_LOCK_TIMEOUT` | `3600` | Seconds `get` waits for another job's extraction or replay in the same destination |
 | `CACHE_STALE_LOCK_MINUTES` | `10` | Break locks older than this |
 | `CACHE_QUIET` | `false` | Suppress verbose output |
 
